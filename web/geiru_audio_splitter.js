@@ -420,7 +420,8 @@ function build(node) {
     return { box, nm, du, play, x };
   };
   const mainFile = fileRow("♪", "#5DCAA5");
-  const pickIn = makePicker("input audio", "Pick an audio or video file from ComfyUI's input folder. Type to search."); pickIn.el.classList.add("inrow");
+  g.offs = [];                                     // things to undo when the node is removed, so nothing keeps it (and its audio) alive
+  const pickIn = makePicker("input audio", "Pick an audio or video file from ComfyUI's input folder. Type to search."); pickIn.el.classList.add("inrow"); g.offs.push(pickIn.dispose);
   pickIn.selectMode = true;
   const bLoadPick = el("button", "gas-b pk sm", "Load"); bLoadPick.title = "Load the picked file onto the timeline"; bLoadPick.style.display = "none";
   mainFile.nm.title = "Click to pick input audio (type to search), or drop a file here";
@@ -567,14 +568,14 @@ function build(node) {
   const eHelp = el("div", "gas-msg", "Unmuted tracks are what gets split · drag the ruler to scrub (Shift snaps to edits) · Main: drag = select · clips: drag = move, Alt+drag = copy, edges = trim, Ctrl+drag = slip, top corners = fades");
   eHelp.style.fontSize = "10px";
   const ecWrap = el("div"); ecWrap.style.position = "relative";
-  const trPick = makePicker("", "Load audio onto this track. Type to search.", "From my computer…"); trPick.el.classList.add("inrow", "trk");
+  const trPick = makePicker("", "Load audio onto this track. Type to search.", "From my computer…"); trPick.el.classList.add("inrow", "trk"); g.offs.push(trPick.dispose);
   ecWrap.append(ec, trPick.el);
   const edLeft = el("div", "gas-edl"); edLeft.append(tb1, tb2, ecWrap, eov, eHelp);
 
   const side = el("div", "gas-side"); side.style.display = "none";
   const sHd = el("div", "gas-hd"); const sT = el("span", null, "Voice changer"); sT.style.flex = "1"; const sX = el("span", "gas-ic", "×"); sHd.append(sT, sX);
   const sWhat = el("div", "gas-file"); sWhat.style.flex = "0 0 auto";
-  const tSel = makePicker("pick a voice", "Target voice: an audio or video file from ComfyUI's input folder. Type to search."); tSel.el.classList.add("full");
+  const tSel = makePicker("pick a voice", "Target voice: an audio or video file from ComfyUI's input folder. Type to search."); tSel.el.classList.add("full"); g.offs.push(tSel.dispose);
   const tRow = el("div", "gas-row"); const tLoad = btn("Load", "Pick a voice file from your computer.", "t"); const tRec = btn("● Record", "Record the target voice.", "rec t"); const tPlay = btn("▶", "Play the target voice", "t");
   tLoad.style.flex = tRec.style.flex = "1"; tRow.append(tLoad, tRec, tPlay);
   const adv = el("div", "gas-adv", "▸ Advanced");
@@ -676,7 +677,8 @@ function build(node) {
       mr.ondataavailable = (e) => parts.push(e.data);
       const tick = setInterval(() => { status.textContent = "● recording " + ((Date.now() - t0) / 1000).toFixed(1) + "s"; }, 100);
       mr.onstop = async () => {
-        clearInterval(tick); stream.getTracks().forEach((t) => t.stop()); g.rec = null;
+        clearInterval(tick); stream.getTracks().forEach((t) => t.stop()); g.rec = null;   // lets go of the microphone
+        if (g.dead) return;                                  // the node was deleted while recording: keep nothing
         button.classList.remove("on"); button.textContent = idle;
         try { const b = await ctx().decodeAudioData(await new Blob(parts).arrayBuffer());
           status.textContent = "kept " + b.duration.toFixed(1) + "s";
@@ -943,6 +945,7 @@ function build(node) {
     ec.style.cursor = hoverCursor({ clientX: g.hov.clientX, clientY: g.hov.clientY, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
   };
   window.addEventListener("keydown", keyCursor, true); window.addEventListener("keyup", keyCursor, true);
+  g.offs.push(() => { window.removeEventListener("keydown", keyCursor, true); window.removeEventListener("keyup", keyCursor, true); });
   ec.addEventListener("pointermove", (e) => {
     g.hov = { clientX: e.clientX, clientY: e.clientY };
     if (!g.drag) { const [x, y] = exy(e), h = headerHit(x, y); ec.title = h ? TIPS[h] : ""; ec.style.cursor = hoverCursor(e); }
@@ -1143,7 +1146,9 @@ function makePicker(label, tip, extraLabel) {
   btn.onclick = () => { if (pop.style.display !== "none") return close(); P.open(); };
   q.addEventListener("input", render);
   q.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); else if (e.key === "Enter") (P.selectMode ? list.querySelector(".gas-dd-i") : list.querySelector(".gas-dd-i .l"))?.click(); });
-  document.addEventListener("pointerdown", (e) => { if (pop.style.display !== "none" && !wrap.contains(e.target)) close(); }, true);
+  const outside = (e) => { if (pop.style.display !== "none" && !wrap.contains(e.target)) close(); };
+  document.addEventListener("pointerdown", outside, true);
+  P.dispose = () => document.removeEventListener("pointerdown", outside, true);
   P.set = (files, cur) => { P.files = files; P.cur = cur || ""; btn.textContent = (P.cur ? base(P.cur) : label) + " ▾"; if (pop.style.display !== "none") render(); };
   return P;
 }
@@ -1412,6 +1417,19 @@ app.registerExtension({
     nodeType.prototype.onResize = function (size) {          // dragging the corner can't squeeze the buttons out of the node
       if (size && this._gas) { size[0] = Math.max(size[0], minW(this)); requestAnimationFrame(() => paint(this)); }
       return onResize?.apply(this, arguments);
+    };
+    const onRemoved = nodeType.prototype.onRemoved;
+    nodeType.prototype.onRemoved = function () {             // free the audio and listeners when the node is deleted
+      const g = this._gas;
+      if (g) {
+        g.dead = true;
+        try { stop(this); } catch { }
+        try { if (g.rec) g.rec.stop(); } catch { }
+        try { if (g.grain) g.grain.stop(); } catch { }
+        for (const f of g.offs || []) { try { f(); } catch { } }
+        g.offs = []; g.blockBufs?.clear?.(); g.src = g.buf = g.mainBuf = null; g.capsFor = null;
+      }
+      return onRemoved?.apply(this, arguments);
     };
     const onExecuted = nodeType.prototype.onExecuted;
     nodeType.prototype.onExecuted = function (message) {

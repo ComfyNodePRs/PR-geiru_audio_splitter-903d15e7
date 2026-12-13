@@ -606,14 +606,32 @@ def transcribe(audio_file, vc, edit, seconds, overlap, count, model_id, language
     clips, L = layout(w.shape[1] / sr, seconds, overlap, count)
     parts = [w] + [cut(w, sr, s, e) for s, e, _ in clips]
     node, fn, res = cls(), getattr(cls, "FUNCTION", "transcribe"), []
-    for i, p in enumerate(parts):
-        out = getattr(node, fn)({"waveform": p.unsqueeze(0), "sample_rate": sr}, model_id, language, "transcribe", "auto", 1,
-                                i < len(parts) - 1)          # keep_model_loaded: off on the last call, to free the VRAM
-        try:
-            segs = json.loads(out[2]) if len(out) > 2 and out[2] else []
-        except Exception:
-            segs = []
-        res.append((str(out[0]).strip(), segs))
+    done = False
+    try:
+        for i, p in enumerate(parts):
+            last = i == len(parts) - 1
+            out = getattr(node, fn)({"waveform": p.unsqueeze(0), "sample_rate": sr}, model_id, language, "transcribe", "auto", 1,
+                                    not last)                # keep_model_loaded: off on the last call, to free the VRAM
+            done = last
+            try:
+                segs = json.loads(out[2]) if len(out) > 2 and out[2] else []
+            except Exception:
+                segs = []
+            res.append((str(out[0]).strip(), segs))
+    finally:
+        if not done:                                         # it stopped part way: free Whisper anyway
+            try:
+                import sys
+                unload = getattr(sys.modules.get(cls.__module__), "unload_whisper", None)
+                if unload is None:
+                    for mname, mod in list(sys.modules.items()):
+                        if mname.endswith("whisper_wrapper") and hasattr(mod, "unload_whisper"):
+                            unload = mod.unload_whisper
+                            break
+                if unload:
+                    unload()
+            except Exception:
+                pass
     texts = [t for t, _ in res]
     data = {"model": model_id, "language": language, "source": os.path.basename(src), "frames": int(L),
             "overlap": int(overlap), "full": texts[0], "clips": texts[1:],
