@@ -1,0 +1,1436 @@
+// Geiru Audio Splitter: loader, record, settings, buttons, clip timeline with a tiny viewer that
+// rides the playhead, and an Edit screen: a small multi-track audio editor with the ChatterBox voice changer in a sidebar.
+// The editor's layout (tracks with mute / solo, grouped toolbar, in / out, blade, scrubbing) follows Nekodificador's
+// NKD Audio Timeline from ComfyUI-NKD-Preview-Tools (GPL-3.0).
+// Run by its buttons like Geiru Window Director (whose buttons follow NikoDemon80's Motion Context Chain node).
+// Loader ideas (drag and drop, preview, record) follow Adudeguyman's Fantastic H3 Prompt Builder media loader (MIT).
+// The voice changer calls TTS Audio Suite's ChatterBox Engine and Unified Voice Changer nodes, by diodiogod (MIT).
+import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+
+const NODE = "GeiruAudioSplitter";
+const COUNTER = "H3ClownShotCounter";
+const ROUTE = "/geiru_audio_splitter";
+const FPS = 24;
+const TITLE_PINK = "#c2407a";
+const BODY_PINK = "#000000";   // black body, like Geiru Save / Load Latent
+const HIDDEN = ["audio_file", "audio_vae", "clip_seconds", "overlap_frames", "number_of_clips", "split_name", "vc_state", "edit_state", "bypass"];
+const VC_DEFAULT = { use: "original", source: "", target: "", converted: "", language: "English", device: "auto",
+  exaggeration: 0.5, temperature: 0.8, cfg_weight: 0.5, passes: 1, chunk: 30, chunk_method: "smart" };
+
+const CSS = `
+.gas{display:flex;flex-direction:column;gap:6px;color:#ddd;font:11px/1.3 sans-serif;width:100%;box-sizing:border-box;padding:0 0 4px;}
+.gas *{box-sizing:border-box;}
+.gas-credit{color:#8a8a8a;font-size:10px;}
+.gas-pn{background:#232323;border-radius:6px;padding:7px;}
+.gas-file{display:flex;align-items:center;gap:6px;background:#1c1c1c;border-radius:4px;height:24px;padding:0 6px;min-width:0;border:1px solid transparent;flex:1;}
+.gas-file.drag{border-color:#D4537E;}
+.gas-file .nm{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.gas-file .dim{color:#999;}
+.gas-ic{cursor:pointer;color:#999;padding:0 2px;}
+.gas-ic:hover{color:#fff;}
+.gas-row{display:flex;gap:5px;align-items:center;min-width:0;}
+.gas > *, .gas-col > *, .gas-pn > *{flex-shrink:0;}
+.gas-b{cursor:pointer;border:1px solid #4a4a4a;background:#353535;color:#ddd;border-radius:4px;height:24px;padding:0 6px;font:11px sans-serif;flex:1;white-space:nowrap;}
+.gas-b:hover{background:#404040;}
+.gas-b:disabled{opacity:.45;cursor:default;}
+.gas-b.pk{background:#72243E;border-color:#993556;color:#fff;}
+.gas-b.pk:hover{background:#8a2c4b;}
+.gas-b.rec{border-color:#a33;color:#F09595;flex:0 0 auto;}
+.gas-b.rec.on{background:#791F1F;color:#fff;}
+.gas-b.sm{flex:0 0 auto;}
+.gas-b.t{height:20px;flex:0 0 auto;font-size:10px;padding:0 5px;}
+.gas-w{display:flex;justify-content:space-between;align-items:center;background:#1c1c1c;border-radius:10px;height:20px;padding:0 4px 0 10px;min-width:0;}
+.gas-w>span{color:#999;white-space:nowrap;}
+.gas-w input,.gas-w select{background:transparent;color:#ddd;border:none;text-align:right;font:11px sans-serif;width:90px;height:18px;outline:none;min-width:0;}
+.gas-w select{text-align-last:right;}
+.gas-w select option{background:#222;color:#ddd;}
+.gas-w input:focus{background:#262626;border-radius:4px;}
+.gas-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 6px;}
+.gas-col{display:flex;flex-direction:column;gap:4px;}
+.gas-gl{color:#777;font-size:10px;}
+.gas-lb{color:#999;width:66px;flex:0 0 66px;}
+.gas-seg{display:inline-flex;border:1px solid #4a4a4a;border-radius:4px;overflow:hidden;}
+.gas-seg span{padding:2px 8px;cursor:pointer;color:#bbb;white-space:nowrap;}
+.gas-seg span.on{background:#72243E;color:#fff;}
+.gas-bar{flex:1;height:5px;background:#1a1a1a;border-radius:3px;overflow:hidden;}
+.gas-bar div{height:5px;width:0;background:#D4537E;}
+.gas-bar.busy div{width:35%;animation:gasbusy 1.2s ease-in-out infinite;}
+@keyframes gasbusy{0%{margin-left:-35%}100%{margin-left:100%}}
+.gas-tl{position:relative;}
+.gas-tl canvas.tl{width:100%;height:138px;display:block;cursor:pointer;}
+.gas-mini{position:absolute;top:0;left:0;width:64px;height:36px;transform:translateX(-50%);border:1.5px solid #D4537E;border-radius:4px;overflow:hidden;background:#000;}
+.gas-mini canvas{width:100%;height:100%;display:block;}
+.gas-mini .x{position:absolute;right:1px;top:1px;width:13px;height:13px;border-radius:2px;background:rgba(0,0,0,.65);color:#fff;font-size:10px;line-height:13px;text-align:center;cursor:pointer;}
+.gas-msg{color:#999;min-height:13px;}
+.gas-out{color:#bbb;}
+.gas-hd{display:flex;align-items:center;color:#999;padding-bottom:5px;margin-bottom:6px;border-bottom:1px solid #333;}
+.gas-adv{cursor:pointer;color:#bbb;user-select:none;}
+.gas-ed{outline:none;}
+.gas-ed canvas.ec{width:100%;height:144px;display:block;border-radius:4px;background:#1c1c1c;cursor:crosshair;touch-action:none;}
+.gas-ed canvas.ov{width:100%;height:16px;display:block;margin-top:3px;border-radius:3px;background:#1c1c1c;cursor:grab;touch-action:none;}
+.gas-tb{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-bottom:5px;}
+.gas-tb input{background:#1a1a1a;color:#ddd;border:1px solid #444;border-radius:4px;height:20px;width:40px;font:10px sans-serif;padding:0 3px;}
+.gas-tb .lab{color:#888;font-size:10px;}
+.gas-pick{flex:0 0 104px;width:104px;background:#1c1c1c;color:#bbb;border:1px solid #3a3a3a;border-radius:4px;height:24px;font:11px sans-serif;outline:none;}
+.gas-pick option{background:#222;color:#ddd;}
+.gas-by{display:flex;align-items:center;gap:6px;color:#ccc;cursor:pointer;user-select:none;}
+.gas-by input{accent-color:#D4537E;margin:0;}
+.gas-body{display:flex;flex-direction:column;gap:6px;}
+.gas-body > *{flex-shrink:0;}
+.gas-body.off{opacity:.3;pointer-events:none;filter:grayscale(1);}
+.gas-trfull{max-height:54px;overflow-y:auto;color:#bbb;margin:4px 0;padding:3px 5px;background:#1a1a1a;border-radius:4px;user-select:text;}
+.gas-trlist{max-height:112px;overflow-y:auto;}
+.gas-trc{display:flex;gap:6px;padding:2px 4px;border-radius:3px;cursor:pointer;color:#ccc;}
+.gas-trc:hover{background:#2c2c2c;}
+.gas-trc.on{background:#4b1528;color:#fff;}
+.gas-trc b{flex:0 0 16px;font-weight:400;color:#ED93B1;text-align:right;}
+.gas-spin{display:inline-flex;flex-direction:column;gap:1px;user-select:none;}
+.gas-spin span{display:block;width:16px;height:9px;line-height:9px;font-size:7px;text-align:center;color:#bbb;background:#2c2c2c;border-radius:2px;cursor:pointer;font-family:sans-serif;}
+.gas-spin span:hover{color:#fff;background:#72243E;}
+.gas-dd{position:relative;flex:0 0 120px;width:120px;}
+.gas-dd.full{flex:0 0 auto;width:100%;}
+.gas-dd.inrow{position:static;flex:0 0 0;width:0;}
+.gas-dd.inrow .gas-dd-b{display:none;}
+.gas-dd.inrow .gas-dd-pop{left:0;right:0;width:auto;max-width:none;}
+.gas-dd.trk{position:static;width:100%;flex:none;display:block;}
+.gas-dd.trk .gas-dd-pop{position:static;width:auto;max-width:none;margin-top:4px;box-shadow:none;}
+.gas-file .nm:hover{color:#ED93B1;}
+.gas-dd-b{width:100%;height:24px;background:#1c1c1c;color:#bbb;border:1px solid #3a3a3a;border-radius:4px;font:11px sans-serif;text-align:left;padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;}
+.gas-dd-pop{position:absolute;right:0;top:26px;z-index:20;width:300px;max-width:300px;background:#1d1d1d;border:1px solid #D4537E;border-radius:6px;padding:5px;flex-direction:column;gap:4px;box-shadow:0 6px 18px #000a;}
+.gas-dd.full .gas-dd-pop{left:0;right:auto;width:100%;}
+.gas-dd-pop input{background:#111;color:#ddd;border:1px solid #555;border-radius:4px;height:24px;font:12px sans-serif;padding:0 6px;outline:none;}
+.gas-dd-list{max-height:220px;overflow-y:auto;}
+.gas-dd-i{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:3px;cursor:pointer;color:#ddd;}
+.gas-dd-i .n{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.gas-dd-i .d{flex:0 0 auto;color:#888;font-size:10px;font-variant-numeric:tabular-nums;}
+.gas-dd-i .l{flex:0 0 auto;height:16px;line-height:16px;padding:0 6px;border-radius:3px;background:#72243E;color:#fff;font-size:10px;}
+.gas-dd-i .l:hover{background:#993556;}
+.gas-dd-i .p{flex:0 0 18px;height:16px;line-height:16px;text-align:center;border-radius:3px;background:#2c2c2c;color:#bbb;font-size:9px;}
+.gas-dd-i .p:hover{background:#5DCAA5;color:#04342C;}
+.gas-dd-i:hover{background:#72243E;}
+.gas-dd-i.on{color:#ED93B1;}
+.gas-dd-more{color:#888;font-size:10px;padding:0 4px;}
+.gas-sep{width:1px;height:18px;background:#444;margin:0 1px;}
+.gas-b.t.on,.gas-b.tg.on{border-color:#5DCAA5;color:#9FE1CB;}
+.gas-edb{display:flex;gap:8px;align-items:flex-start;}
+.gas-edl{flex:1;min-width:0;}
+.gas-side{flex:0 0 192px;width:192px;background:#1a1a1a;border:1px solid #333;border-radius:6px;padding:7px;flex-direction:column;gap:6px;}
+.gas-side .gas-hd{margin-bottom:0;}
+.gas-b.sp{display:inline-flex;align-items:center;gap:3px;}
+.gas-tb .gas-b.sp input{width:46px;height:16px;background:#1a1a1a;border:1px solid #555;text-align:right;}
+`;
+
+let cssOnce = false;
+function injectCss() {
+  if (cssOnce) return;
+  cssOnce = true;
+  const s = document.createElement("style");
+  s.textContent = CSS;
+  document.head.appendChild(s);
+}
+function swallow(el) {
+  for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick", "contextmenu", "wheel", "keydown", "keyup"]) {
+    el.addEventListener(t, (e) => e.stopPropagation());
+  }
+}
+const W = (node, name) => node.widgets?.find((w) => w.name === name);
+function hideWidget(w) {
+  if (!w) return;
+  w.hidden = true;
+  w.computeSize = () => [0, -4];
+  w.type = "hidden";
+}
+const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+// overlap sits on the H3 grid (5, 22, 39, 56 … = 5 + 17n), and is never more than half a clip, so clip 1 can't reach clip 3
+const snapOv = (o) => (o < 2.5 ? 0 : 5 + 17 * Math.max(0, Math.round((o - 5) / 17)));
+const maxOv = (L) => { const n = Math.floor((L / 2 - 5) / 17); return n < 0 ? 0 : 5 + 17 * n; };
+const secTxt = (L) => String(+(L / FPS).toFixed(3));     // 243 frames -> "10.125"
+// canvases draw at 2 pixels per screen pixel of their real width, so text and shapes never stretch when the node is widened
+function fitCanvas(cv) { const w = Math.round((cv.clientWidth || 0) * 2); if (w > 100 && cv.width !== w) cv.width = w; }
+const clipFrames = (s) => { const f = Math.max(5, Math.round(s * FPS)); return 5 + 17 * Math.ceil((f - 5) / 17); };
+let SNAP = true;
+const snap = (t) => (SNAP ? Math.round(t * FPS) / FPS : t);
+const base = (p) => String(p || "").split("/").pop();
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const viewURL = (rel, type = "input") => {
+  const i = rel.lastIndexOf("/");
+  const sub = i >= 0 ? rel.slice(0, i) : "", fn = i >= 0 ? rel.slice(i + 1) : rel;
+  return api.apiURL(`/view?filename=${encodeURIComponent(fn)}&subfolder=${encodeURIComponent(sub)}&type=${type}&t=${Date.now()}`);
+};
+const hash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0; return h.toString(16); };
+
+let AC = null;
+const ctx = () => AC || (AC = new (window.AudioContext || window.webkitAudioContext)());
+async function decodeRel(rel) {
+  const r = await fetch(viewURL(rel));
+  if (!r.ok) throw new Error("couldn't read " + base(rel));
+  return await ctx().decodeAudioData(await r.arrayBuffer());
+}
+async function upload(file, name, sub = "geiru_audio") {
+  const fd = new FormData();
+  fd.append("image", file, name || file.name);
+  fd.append("subfolder", sub);
+  fd.append("type", "input");
+  fd.append("overwrite", "true");
+  const r = await api.fetchApi("/upload/image", { method: "POST", body: fd });
+  if (!r.ok) throw new Error("upload failed");
+  const j = await r.json();
+  return (j.subfolder ? j.subfolder + "/" : "") + j.name;
+}
+function toWav(buf) {
+  const ch = buf.numberOfChannels, n = buf.length, sr = buf.sampleRate;
+  const out = new DataView(new ArrayBuffer(44 + n * ch * 2));
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) out.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, "RIFF"); out.setUint32(4, 36 + n * ch * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, ch, true); out.setUint32(24, sr, true);
+  out.setUint32(28, sr * ch * 2, true); out.setUint16(32, ch * 2, true); out.setUint16(34, 16, true); str(36, "data");
+  out.setUint32(40, n * ch * 2, true);
+  const data = [...Array(ch)].map((_, c) => buf.getChannelData(c));
+  let o = 44;
+  for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) { const v = Math.max(-1, Math.min(1, data[c][i])); out.setInt16(o, v * 32767, true); o += 2; }
+  return new Blob([out], { type: "audio/wav" });
+}
+
+// ------------------------------------------------------------------ the edit model
+// segs: the main lane, pieces played one after another: {a, b} = source seconds a..b, or {sil: seconds}.
+//       seg.xf = crossfade (frames) across the join in front of it.
+// tracks: [{name, mute, solo}], track 0 is Main (the segs). The mix of the audible tracks is what gets split.
+// blocks: clips on the extra tracks: {rel, pos, off, len, fin, fout, tr} (timeline pos, offset into its file, track).
+// unlocks: [[a, b]] timeline seconds MiniMax re-makes.
+const segLen = (s) => (s.sil != null ? s.sil : s.b - s.a);
+const totalLen = (E) => E.segs.reduce((a, s) => a + segLen(s), 0);
+const freshEdit = (dur, xf = 12) => ({ segs: [{ a: 0, b: dur }], blocks: [], tracks: [{ name: "Main" }], unlocks: [], xfDefault: xf });
+const audible = (E, i) => (E.tracks.some((t) => t.solo) ? !!E.tracks[i]?.solo : !E.tracks[i]?.mute);
+const segsPlain = (E, dur) => E.segs.length === 1 && E.segs[0].sil == null && E.segs[0].a < 1e-6 && Math.abs(E.segs[0].b - dur) < 1e-3;
+function normalize(E) {                          // older saves had one unnamed lane of blocks
+  if (!Array.isArray(E.tracks) || !E.tracks.length) E.tracks = [{ name: "Main" }];
+  for (const b of E.blocks) { if (!(b.tr >= 1)) b.tr = 1; while (E.tracks.length <= b.tr) E.tracks.push({ name: "Audio " + E.tracks.length }); }
+  return E;
+}
+function pruneTracks(E) {                        // tracks stay even when their clips are deleted (an empty track only goes with its ×)
+  for (const b of E.blocks) if (!(b.tr >= 1 && b.tr < E.tracks.length)) b.tr = Math.max(1, Math.min(E.tracks.length - 1, b.tr | 0));
+}
+const trivial = (E, dur) => !E.blocks.length && audible(E, 0) && segsPlain(E, dur);
+function splitAt(E, t) {                       // make a boundary at t; returns the index of the piece that starts there
+  let p = 0;
+  for (let i = 0; i < E.segs.length; i++) {
+    const s = E.segs[i], l = segLen(s);
+    if (Math.abs(t - p) < 1e-6) return i;
+    if (t < p + l - 1e-6) {
+      const x = t - p;
+      const left = s.sil != null ? { sil: x } : { a: s.a, b: s.a + x };
+      const right = s.sil != null ? { sil: l - x } : { a: s.a + x, b: s.b };
+      if (s.xf) left.xf = s.xf;
+      E.segs.splice(i, 1, left, right);
+      return i + 1;
+    }
+    p += l;
+  }
+  return E.segs.length;
+}
+function mergeSegs(E) {
+  const out = [];
+  for (const s of E.segs) {
+    if (segLen(s) < 1e-6) continue;
+    const p = out[out.length - 1];
+    if (p && !s.xf && p.sil != null && s.sil != null) p.sil += s.sil;
+    else if (p && !s.xf && p.sil == null && s.sil == null && Math.abs(p.b - s.a) < 1e-6) p.b = s.b;
+    else out.push(s);
+  }
+  if (out[0]) delete out[0].xf;
+  E.segs = out.length ? out : [{ sil: 1 / FPS }];
+}
+function shiftAfter(E, t, d) {                 // d < 0: [t, t - d) was removed; d > 0: d seconds were added at t
+  const mv = (x) => (d < 0 ? (x <= t ? x : Math.max(t, x + d)) : (x >= t ? x + d : x));
+  E.unlocks = E.unlocks.map(([a, b]) => [mv(a), d > 0 && b > t ? b + d : mv(b)]).filter(([a, b]) => b - a > 1e-6);
+  for (const k of E.blocks) k.pos = mv(k.pos);
+}
+function opRipple(E, a, b) { const i0 = splitAt(E, a), i1 = splitAt(E, b); E.segs.splice(i0, i1 - i0); if (E.segs[i0]) delete E.segs[i0].xf; shiftAfter(E, a, a - b); }
+function opTrim(E, a, b) {                       // keep only [a, b]: everything before and after goes, on every track
+  const i0 = splitAt(E, a), i1 = splitAt(E, b);
+  E.segs = E.segs.slice(i0, i1); if (E.segs[0]) delete E.segs[0].xf;
+  E.blocks = E.blocks.filter((k) => k.pos < b && k.pos + k.len > a).map((k) => {
+    if (k.pos < a) { const d = a - k.pos; k.off += d; k.len -= d; k.pos = a; k.fin = Math.min(k.fin || 0, k.len / 2); }
+    if (k.pos + k.len > b) { k.len = b - k.pos; k.fout = Math.min(k.fout || 0, k.len / 2); }
+    k.pos -= a; return k;
+  });
+  E.unlocks = E.unlocks.map(([x, y]) => [Math.max(x, a) - a, Math.min(y, b) - a]).filter(([x, y]) => y - x > 1e-6);
+}
+function opSilence(E, a, b) { const i0 = splitAt(E, a), i1 = splitAt(E, b); E.segs.splice(i0, i1 - i0, { sil: b - a }); }
+function opSpace(E, t, d) { const i = splitAt(E, t); E.segs.splice(i, 0, { sil: d }); shiftAfter(E, t, d); }
+function opCopy(E, a, b) { const C = clone(E); const i0 = splitAt(C, a), i1 = splitAt(C, b); const out = C.segs.slice(i0, i1); if (out[0]) delete out[0].xf; return out; }
+function opPaste(E, t, segs) { const i = splitAt(E, t); const d = segs.reduce((x, s) => x + segLen(s), 0); E.segs.splice(i, 0, ...clone(segs)); shiftAfter(E, t, d); return d; }
+function joins(E) { const out = []; let p = 0; E.segs.forEach((s, i) => { if (i > 0) out.push({ i, t: p, xf: s.xf || 0 }); p += segLen(s); }); return out; }
+function addUnlock(E, a, b) {
+  const all = [...E.unlocks, [a, b]].sort((x, y) => x[0] - y[0]), out = [];
+  for (const r of all) { const p = out[out.length - 1]; if (p && r[0] <= p[1] + 1e-6) p[1] = Math.max(p[1], r[1]); else out.push([r[0], r[1]]); }
+  E.unlocks = out;
+}
+function removeUnlock(E, a, b) {
+  const out = [];
+  for (const [x, y] of E.unlocks) { if (y <= a || x >= b) out.push([x, y]); else { if (x < a) out.push([x, a]); if (y > b) out.push([b, y]); } }
+  E.unlocks = out;
+}
+// the edited audio, mixed in the browser (the server only ever reads the finished wav)
+function renderEdit(E, src, blockBufs, mainOnly) {
+  const sr = src.sampleRate, ch = Math.min(2, src.numberOfChannels), N = Math.max(1, Math.round(totalLen(E) * sr));
+  const out = ctx().createBuffer(ch, N, sr);
+  const O = [...Array(ch)].map((_, c) => out.getChannelData(c)), S = [...Array(ch)].map((_, c) => src.getChannelData(c));
+  const lens = E.segs.map(segLen);
+  const half = E.segs.map((s, i) => (i > 0 && s.xf ? Math.min(s.xf / FPS / 2, lens[i - 1] / 2, lens[i] / 2) : 0));   // half-width of the fade in front of piece i
+  let t = 0;
+  const main = mainOnly || audible(E, 0);
+  E.segs.forEach((s, i) => {
+    const l = lens[i], hin = half[i], hout = i < E.segs.length - 1 ? half[i + 1] : 0;
+    if (main && s.sil == null) {
+      const n0 = Math.round((t - hin) * sr), n1 = Math.round((t + l + hout) * sr), s0 = Math.round((s.a - hin) * sr);
+      const fi = Math.round(2 * hin * sr), fo = Math.round(2 * hout * sr);
+      for (let n = Math.max(0, n0); n < Math.min(N, n1); n++) {
+        const k = n - n0, si = s0 + k;
+        if (si < 0 || si >= src.length) continue;
+        let gn = 1;
+        if (fi && k < fi) gn *= Math.sin((k / fi) * Math.PI / 2);
+        if (fo && n1 - n <= fo) gn *= Math.sin(((n1 - n) / fo) * Math.PI / 2);
+        for (let c = 0; c < ch; c++) O[c][n] += S[c][si] * gn;
+      }
+    }
+    t += l;
+  });
+  for (const b of mainOnly ? [] : E.blocks) {
+    const bb = blockBufs.get(b.rel);
+    if (!bb || !audible(E, b.tr)) continue;
+    const B = [...Array(bb.numberOfChannels)].map((_, c) => bb.getChannelData(c));
+    const n0 = Math.round(b.pos * sr), len = Math.round(b.len * sr), s0 = Math.round(b.off * sr);
+    const fi = Math.round((b.fin || 0) * sr), fo = Math.round((b.fout || 0) * sr);
+    for (let k = 0; k < len; k++) {
+      const n = n0 + k, si = s0 + k;
+      if (n < 0 || n >= N || si < 0 || si >= bb.length) continue;
+      let gn = 1;
+      if (fi && k < fi) gn *= k / fi;
+      if (fo && len - k <= fo) gn *= (len - k) / fo;
+      for (let c = 0; c < ch; c++) O[c][n] += (B.length > c ? B[c][si] : B[0][si]) * gn;
+    }
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ state helpers
+function vcState(node) {
+  try { return { ...VC_DEFAULT, ...JSON.parse(W(node, "vc_state")?.value || "{}") }; } catch { return { ...VC_DEFAULT }; }
+}
+function setVc(node, patch) {
+  const v = { ...vcState(node), ...patch };
+  const w = W(node, "vc_state");
+  if (w) w.value = JSON.stringify(v);
+  node.setDirtyCanvas?.(true, true);
+  return v;
+}
+function editState(node) { try { const d = JSON.parse(W(node, "edit_state")?.value || "{}"); return d && typeof d === "object" ? d : {}; } catch { return {}; } }
+function setEditState(node, d) { const w = W(node, "edit_state"); if (w) w.value = JSON.stringify(d); node.setDirtyCanvas?.(true, true); }
+const settings = (node) => ({
+  audio_file: W(node, "audio_file")?.value || "",
+  clip_seconds: +W(node, "clip_seconds")?.value || 10,
+  overlap_frames: +W(node, "overlap_frames")?.value || 0,
+  number_of_clips: +W(node, "number_of_clips")?.value || 0,
+  split_name: W(node, "split_name")?.value || "clips",
+});
+const baseRel = (node) => settings(node).audio_file;
+function layoutClips(dur, s) {
+  const L = clipFrames(s.clip_seconds), step = L - s.overlap_frames;
+  if (step <= 0 || !dur) return { L, clips: [] };
+  const total = Math.round(dur * FPS);
+  const n = s.number_of_clips > 0 ? s.number_of_clips : Math.max(1, Math.ceil(Math.max(0, total - L) / step) + 1);
+  const clips = [];
+  for (let i = 0; i < n; i++) { const st = i * step / FPS, e = st + L / FPS; clips.push({ s: st, e, pad: Math.max(0, e - dur) }); }
+  return { L, clips };
+}
+function linkedShot(node) {
+  const inp = node.inputs?.find((i) => i.name === "shot_number");
+  if (!inp || inp.link == null) return null;
+  const link = app.graph.links?.[inp.link] ?? app.graph.links?.get?.(inp.link);
+  const src = link && app.graph.getNodeById(link.origin_id);
+  const w = src?.widgets?.find((x) => x.name === "shot_number");
+  return w ? +w.value : null;
+}
+// with nothing wired: the Geiru Shot Counter in the workflow, read the way the counter works its number out
+async function counterShot() {
+  const c = (app.graph?._nodes || []).find((n) => n.type === COUNTER && n.mode !== 2 && n.mode !== 4);
+  if (!c) return null;
+  const classic = W(c, "use_classic_counter")?.value !== false;
+  if (classic) return +W(c, "shot_number")?.value || 1;
+  try {
+    const r = await (await api.fetchApi("/clown/saved_shot?prefix=" + encodeURIComponent(W(c, "latent_prefix")?.value || ""))).json();
+    return r.next || null;
+  } catch { return null; }
+}
+
+function creditLine(cls, items) {                 // "Credits: name (what) · name (what)", each name opens that project's GitHub
+  const d = el("div", cls); d.append("Credits: ");
+  items.forEach(([name, what, url, tip], i) => {
+    if (i) d.append(" · ");
+    const a = el("a", null, name); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.title = tip + "\n" + url;
+    a.style.cssText = "color:#ED93B1;text-decoration:underline;cursor:pointer;";
+    d.append(a, ` (${what})`);
+  });
+  return d;
+}
+// ------------------------------------------------------------------ build the panel
+const HW = 110, RH = 28, LH = 88;
+const MIN_W = 500, SIDE_W = 210;                   // the node never gets narrower than its buttons need
+const minW = (node) => MIN_W + (node._gas?.sideOpen ? SIDE_W : 0);                 // editor canvas: track-header width, ruler height, lane height
+const UNDO = new Map();                            // undo / redo per node id, so it outlives a ComfyUI undo that re-makes the node
+async function inputAudio() {                      // the audio files in ComfyUI's input folder, as Load Audio lists them
+  try {
+    const a = (await (await api.fetchApi("/object_info/LoadAudio")).json())?.LoadAudio?.input?.required?.audio;
+    return Array.isArray(a?.[0]) ? a[0] : (a?.[1]?.options || []);
+  } catch { return []; }
+}
+function sliceBuf(buf, a, b) {
+  const sr = buf.sampleRate, s0 = Math.max(0, Math.round(a * sr)), s1 = Math.min(buf.length, Math.round(b * sr)), n = Math.max(1, s1 - s0);
+  const out = ctx().createBuffer(buf.numberOfChannels, n, sr);
+  for (let c = 0; c < buf.numberOfChannels; c++) out.getChannelData(c).set(buf.getChannelData(c).subarray(s0, s0 + n));
+  return out;
+}
+
+function build(node) {
+  injectCss();
+  const g = { src: null, srcRel: null, buf: null, mainBuf: null, E: freshEdit(1), blockBufs: new Map(), clipb: null, sel: null, selBlock: -1,
+              v0: 0, v1: 1, drag: null, clips: [], L: 0, split: false, ph: 0, playing: -1, node_src: null, grain: null,
+              raf: null, shot: 1, shotHow: "", view: "main", adv: false, rec: null, sideOpen: false, activeTr: -1, vcPut: "new", files: [] };
+  node._gas = g;
+  const stacks = () => { let s = UNDO.get(node.id); if (!s) { s = { u: [], r: [] }; UNDO.set(node.id, s); } return s; };
+  const changed = () => { g.split = false; paint(node); g.loadTr?.(); };
+  const root = el("div", "gas");
+  const credit = creditLine("gas-credit", [
+    ["diodiogod", "voice changer", "https://github.com/diodiogod/TTS-Audio-Suite", "The ChatterBox voice changer from TTS Audio Suite"],
+    ["Nekodificador", "editor layout", "https://github.com/Nekodificador/ComfyUI-NKD-Preview-Tools", "The editor's layout follows the NKD Audio Timeline"],
+    ["Trent", "Whisper", "https://github.com/TrentHunter82/TrentNodes", "Transcribe runs the Transcribe Lyrics (Whisper) node from TrentNodes"]]);
+
+  const fileRow = (icon, color) => {
+    const box = el("div", "gas-file");
+    const ic = el("span"); ic.textContent = icon; ic.style.color = color;
+    const nm = el("span", "nm dim", "drop or load a file");
+    const du = el("span", "dim", "");
+    const play = el("span", "gas-ic", "▶"); play.title = "Play";
+    const x = el("span", "gas-ic", "×"); x.title = "Remove";
+    box.append(ic, nm, du, play, x);
+    box.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); box.classList.add("drag"); });
+    box.addEventListener("dragleave", (e) => { e.stopPropagation(); box.classList.remove("drag"); });
+    return { box, nm, du, play, x };
+  };
+  const mainFile = fileRow("♪", "#5DCAA5");
+  const pickIn = makePicker("input audio", "Pick an audio or video file from ComfyUI's input folder. Type to search."); pickIn.el.classList.add("inrow");
+  pickIn.selectMode = true;
+  const bLoadPick = el("button", "gas-b pk sm", "Load"); bLoadPick.title = "Load the picked file onto the timeline"; bLoadPick.style.display = "none";
+  mainFile.nm.title = "Click to pick input audio (type to search), or drop a file here";
+  mainFile.nm.style.cursor = "pointer"; mainFile.nm.onclick = () => pickIn.open();
+
+  // --- settings
+  const wRow = (label, input, tip) => { const r = el("div", "gas-w"); const l = el("span", null, label); l.title = tip || ""; r.title = tip || ""; r.append(l, input); return r; };
+  const num = (wname, step, min, max) => {
+    const i = el("input"); i.type = "number"; i.step = step; i.min = min; i.max = max;
+    i.onchange = () => { const w = W(node, wname); if (w) w.value = +i.value; changed(); };
+    return i;
+  };
+  const inSec = num("clip_seconds", 0.5, 0.5, 30), inOv = num("overlap_frames", 1, 0, 340), inN = num("number_of_clips", 1, 0, 999);
+  inOv.step = 17; inOv.min = 0;
+  const fixOv = (want) => {                        // the overlap actually used: the one you set, lowered only if the clip is too short for it
+    const L = clipFrames(+W(node, "clip_seconds")?.value || 10), o = Math.min(snapOv(want), maxOv(L)), w = W(node, "overlap_frames");
+    if (w) w.value = o; inOv.value = o;
+    return o;
+  };
+  inOv.onchange = () => { g.ovWant = snapOv(+inOv.value || 0); const o = fixOv(g.ovWant); if (o < g.ovWant) say(`Overlap ${g.ovWant} is more than half a ${clipFrames(+W(node, "clip_seconds").value)}-frame clip, so it's ${o} for now.`); changed(); };
+  // clip length: shows the exact seconds of an H3 length; the arrows (and the wheel) step one 17-frame block at a time
+  inSec.type = "text"; inSec.inputMode = "decimal";
+  const setSec = (frames) => {                     // set the clip length in frames (always 5 + 17n)
+    const L = Math.max(5, Math.min(721, frames)), w = W(node, "clip_seconds"); if (w) w.value = +(L / FPS).toFixed(4); inSec.value = secTxt(L);
+    if (g.ovWant == null) g.ovWant = snapOv(+W(node, "overlap_frames")?.value || 0); fixOv(g.ovWant); changed();
+  };
+  inSec.addEventListener("keydown", (e) => { if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); setSec(clipFrames(+W(node, "clip_seconds").value) + (e.key === "ArrowUp" ? 17 : -17)); } });
+  inSec.addEventListener("wheel", (e) => { if (document.activeElement !== inSec) return; e.preventDefault(); setSec(clipFrames(+W(node, "clip_seconds").value) + (e.deltaY < 0 ? 17 : -17)); }, { passive: false });
+  const spin = el("span", "gas-spin"); const sUp = el("span", null, "▲"), sDn = el("span", null, "▼"); sUp.title = "17 frames longer"; sDn.title = "17 frames shorter"; spin.append(sUp, sDn);
+  const step = (d) => (e) => { e.preventDefault(); e.stopPropagation(); setSec(clipFrames(+W(node, "clip_seconds").value) + d); };
+  sUp.addEventListener("pointerdown", step(17)); sDn.addEventListener("pointerdown", step(-17));
+  inSec.onchange = () => {                         // typed seconds round UP to the next H3 length (a shown value like 9.417 stays put)
+    const typed = Math.max(0.01, parseFloat(inSec.value) || 10), f = Math.ceil(typed * FPS - 0.05);
+    setSec(Math.max(5, 5 + 17 * Math.ceil((f - 5) / 17)));
+  };
+  const inName = el("input"); inName.onchange = () => { const w = W(node, "split_name"); if (w) w.value = inName.value; changed(); };
+  const inVae = el("select"); inVae.style.width = "230px";
+  for (const o of W(node, "audio_vae")?.options?.values || ["none"]) { const op = el("option", null, o); op.value = o; inVae.append(op); }
+  inVae.onchange = () => { const w = W(node, "audio_vae"); if (w) w.value = inVae.value; node.setDirtyCanvas?.(true, true); };
+  const secLabel = el("span", null, ""); secLabel.style.color = "#999";
+  const secWrap = el("span"); secWrap.style.cssText = "display:flex;align-items:center;gap:4px;"; inSec.style.width = "50px"; secWrap.append(inSec, spin, secLabel);
+  const nLabel = el("span"); nLabel.style.color = "#ddd";
+  const nWrap = el("span"); nWrap.style.cssText = "display:flex;align-items:center;gap:4px;"; inN.style.width = "40px"; nWrap.append(nLabel, inN);
+  inOv.style.width = "50px";
+  const grid = el("div", "gas-grid");
+  grid.append(
+    wRow("clip_seconds", secWrap, "Clip length, snapped to an H3 length (5 + 17k frames at 24 fps)."),
+    wRow("overlap", inOv, "overlap_frames: frames each clip shares with the clip before it."),
+    wRow("split_name", inName, "Folder name for the clips."),
+    wRow("clips", nLabel, "How many clips the file makes at this clip length and overlap."));
+  const vaeRow = wRow("audio_vae", inVae, "The H3 audio VAE, loaded inside the node for the audio_latent output. none = only the audio output works.");
+
+  // --- main buttons
+  const btn = (t, tip, cls) => { const b = el("button", "gas-b" + (cls ? " " + cls : ""), t); b.title = tip; return b; };
+  const bLoad = btn("Load file", "Pick an audio (or video) file from your computer. You can also drag one onto the file row.");
+  const bRec = btn("● Record", "Record from your microphone.", "rec");
+  const bEdit = btn("✂ Edit", "Open the audio editor: tracks, cut, move, crossfade, change a voice, and unlock stretches for MiniMax to re-make.");
+  const bSplit = btn("Split and save", "Cut every clip and save them to output/geiru_clips/<split_name>/ as FLAC files (lossless, smaller than wav). (Run doesn't need this: it cuts the clip for the current shot by itself.)", "pk");
+  const bClear = btn("Clear", "Remove the split clips from temp. (The × on the file row removes the loaded audio.)");
+  const bTr = btn("Transcribe", "Write down the words: the whole audio and every clip, with Whisper (the Transcribe Lyrics node from TrentNodes). The text output then gives the words for the current shot.");
+  const mainBtns = el("div", "gas-row"); mainBtns.append(bLoad, bRec, bEdit, bTr, bSplit, bClear);
+  // --- transcript panel
+  const trPn = el("div", "gas-pn"); trPn.style.display = "none";
+  const trHd = el("div", "gas-row"); const trT = el("span", "gas-gl", "Transcript"); trT.style.flex = "1";
+  const trModel = el("select", "gas-pick"), trLang = el("select", "gas-pick"); trModel.style.cssText = "flex:0 0 150px;width:150px;height:20px;"; trLang.style.cssText = "flex:0 0 84px;width:84px;height:20px;";
+  trModel.title = "Whisper model. large-v3 is the accurate one; smaller ones are faster."; trLang.title = "Language of the speech";
+  const fillSel = (se, opts, cur) => { se.innerHTML = ""; for (const o of opts) { const op = el("option", null, String(o).replace("openai/", "")); op.value = o; se.append(op); } if (opts.includes(cur)) se.value = cur; };
+  fillSel(trModel, ["openai/whisper-large-v3"], "openai/whisper-large-v3"); fillSel(trLang, ["english", "auto"], "english");
+  api.fetchApi("/object_info/TranscribeLyrics").then((r) => r.json()).then((j) => {
+    const inp = j?.TranscribeLyrics?.input?.required; if (!inp) { g.noWhisper = true; return; }
+    const v = vcState(node), pickOr = (list, want, dflt) => (list.includes(want) ? want : dflt);
+    fillSel(trModel, inp.model[0], pickOr(inp.model[0], v.whisper_model, "openai/whisper-large-v3")); fillSel(trLang, inp.language[0], pickOr(inp.language[0], v.whisper_lang, "english"));
+  }).catch(() => { });
+  trModel.onchange = () => setVc(node, { whisper_model: trModel.value }); trLang.onchange = () => setVc(node, { whisper_lang: trLang.value });
+  trHd.append(trT, trModel, trLang);
+  const trFull = el("div", "gas-trfull"), trList = el("div", "gas-trlist");
+  trPn.append(trHd, trFull, trList);
+  const reqBody = () => ({ ...settings(node), vc: vcState(node), edit: editState(node) });
+  const showTr = (d) => {
+    g.tr = d && d.ok ? d : null; trPn.style.display = g.tr ? "block" : "none";
+    if (g.tr) {
+      trFull.textContent = g.tr.full || "(no words found)"; trList.innerHTML = "";
+      g.tr.clips.forEach((t, i) => { const r = el("div", "gas-trc" + (i === g.shot - 1 ? " on" : "")); r.append(el("b", null, String(i + 1)), el("span", null, t || "—"));
+        r.title = "Click to copy"; r.onclick = () => { navigator.clipboard?.writeText(t); say(`Copied clip ${i + 1}'s words.`); }; trList.append(r); });
+    }
+    fit(node); paint(node);
+  };
+  g.showTr = showTr;
+  g.loadTr = async (tries = 4) => {                // the saved transcript for this file and these settings, if there is one
+    const my = (g.trSeq = (g.trSeq || 0) + 1);       // only the newest request counts
+    if (!settings(node).audio_file) return showTr(null);
+    let d;
+    try { d = await (await api.fetchApi(ROUTE + "/transcript", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(reqBody()) })).json(); }
+    catch { if (my === g.trSeq && tries > 1) setTimeout(() => { if (my === g.trSeq) g.loadTr(tries - 1); }, 1500); return; }   // the page was still starting up: try again, and keep what's shown
+    if (my === g.trSeq) showTr(d);
+  };
+  bTr.onclick = async () => {
+    if (!settings(node).audio_file) { say("Load or record audio first."); return; }
+    if (g.noWhisper) { say("TrentNodes isn't installed, so Transcribe can't run."); return; }
+    bTr.disabled = true; bTr.textContent = "Transcribing…"; say(`Transcribing the whole audio and ${g.clips.length} clips with ${trModel.value.replace("openai/", "")}… (the first time, the model has to load or download)`);
+    try { const r = await (await api.fetchApi(ROUTE + "/transcribe", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...reqBody(), model_id: trModel.value, language: trLang.value }) })).json();
+      if (r.ok) { showTr(r); say(`Transcribed: the whole audio and ${r.clips.length} clips. The text output gives the current shot's words.`); } else say(r.error); }
+    catch (e) { say("Transcribe failed: " + e.message); }
+    bTr.disabled = false; bTr.textContent = "Transcribe";
+  };
+  const mainView = el("div", "gas-col"); mainView.style.gap = "6px";
+  const fileLine = el("div", "gas-row"); fileLine.style.position = "relative"; fileLine.append(mainFile.box, bLoadPick, pickIn.el); g.bLoadPick = bLoadPick;
+  mainView.append(vaeRow, grid, mainBtns, fileLine);
+
+  // --- edit view: toolbar, tracks, voice changer sidebar
+  const edView = el("div", "gas-pn gas-ed"); edView.style.display = "none"; edView.tabIndex = 0;
+  const ehd = el("div", "gas-hd"); const ehT = el("span", null, "✂  Edit audio"); ehT.style.flex = "1";
+  const eInfo = el("span", null, ""); eInfo.style.marginRight = "8px";
+  const bSide = btn("🎤 Voice changer", "Open the voice changer: convert the selected clip (or the selection on Main) to another voice.", "t");
+  const bDone = btn("Done", "Keep the edits and go back to the splitter.", "pk t"); ehd.append(ehT, eInfo, bSide, bDone);
+  const tb = (t, tip, cls) => btn(t, tip, "t" + (cls ? " " + cls : ""));
+  const sep = () => el("span", "gas-sep");
+  const tb1 = el("div", "gas-tb"), tb2 = el("div", "gas-tb");
+  const eHome = tb("⏮", "Playhead to the start (Home)"), ePlay = tb("▶", "Play (Space)"), eStop = tb("■", "Stop");
+  const eIn = tb("[", "Start the selection at the playhead (I)"), eOut = tb("]", "End the selection at the playhead (O)");
+  const zOut = tb("−", "Zoom out (or scroll)"), zIn = tb("+", "Zoom in (or scroll)"), zFit = tb("Fit", "Show the whole file (F)");
+  const eSnap = tb("Snap", "Snap to H3 frames (1/24 s)", "tg");
+  const eUndo = tb("↶", "Undo (Ctrl+Z)"), eRedo = tb("↷", "Redo (Ctrl+Shift+Z)");
+
+
+  const eBlade = tb("Razor", "Cut the clip under the playhead in two (W). For clips on the extra tracks.");
+  const eDup = tb("Duplicate track", "Copy the track you're working in (click a track's name to pick it; Main if none) onto a new track. Nothing else changes: both tracks play until you mute one (M).");
+  const eTrim = tb("Trim to selection", "Keep only the selection: everything before and after it is cut away, on every track. (Undo brings it back.)");
+  const eRip = tb("Ripple delete", "Cut the selection out of Main and close the gap. (Delete)"), eSil = tb("Silence", "Replace the selection on Main with silence.");
+  const eSpaceN = el("input"); eSpaceN.type = "number"; eSpaceN.value = "1.00"; eSpaceN.step = 0.01; eSpaceN.min = 0.01; eSpaceN.title = "Seconds of space to add";
+  eSpaceN.onchange = () => { eSpaceN.value = Math.max(0.01, +eSpaceN.value || 1).toFixed(2); };
+  const eSpace = tb("", "Add silence at the playhead; everything after it moves along.", "sp"); eSpace.append("Insert ", eSpaceN, " s space");
+  eSpaceN.addEventListener("click", (e) => e.stopPropagation());
+  eSpaceN.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") eSpace.onclick(); });
+  const eUnlock = tb("🔓 Unlock", "MiniMax re-makes the sound in the selection (audio_latent output). The rest stays locked. Press again on an unlocked selection to lock it.", "pk");
+  const eXfN = el("input"); eXfN.type = "number"; eXfN.min = 1; eXfN.max = 96; eXfN.step = 1; eXfN.title = "Default crossfade length in frames (12 = half a second)";
+  const eXfAll = tb("", "Add a crossfade at every edit point on Main. Click the diamond on a join to turn one on or off; drag its edges to change its length.", "sp"); eXfAll.append("Crossfade all ", eXfN, " fr");
+  eXfN.addEventListener("click", (e) => e.stopPropagation()); eXfN.addEventListener("keydown", (e) => e.stopPropagation());
+  tb1.append(eHome, ePlay, eStop, sep(), eIn, eOut, sep(), zOut, zIn, zFit, sep(), eSnap, sep(), eUndo, eRedo);
+  tb2.append(eBlade, eTrim, eRip, eSil, eSpace, sep(), eUnlock, sep(), eXfAll, sep(), eDup);
+  const ec = el("canvas", "ec"); ec.width = 800; ec.height = RH + 2 * LH;
+  const eov = el("canvas", "ov"); eov.width = 800; eov.height = 32;
+  const eHelp = el("div", "gas-msg", "Unmuted tracks are what gets split · drag the ruler to scrub (Shift snaps to edits) · Main: drag = select · clips: drag = move, Alt+drag = copy, edges = trim, Ctrl+drag = slip, top corners = fades");
+  eHelp.style.fontSize = "10px";
+  const ecWrap = el("div"); ecWrap.style.position = "relative";
+  const trPick = makePicker("", "Load audio onto this track. Type to search.", "From my computer…"); trPick.el.classList.add("inrow", "trk");
+  ecWrap.append(ec, trPick.el);
+  const edLeft = el("div", "gas-edl"); edLeft.append(tb1, tb2, ecWrap, eov, eHelp);
+
+  const side = el("div", "gas-side"); side.style.display = "none";
+  const sHd = el("div", "gas-hd"); const sT = el("span", null, "Voice changer"); sT.style.flex = "1"; const sX = el("span", "gas-ic", "×"); sHd.append(sT, sX);
+  const sWhat = el("div", "gas-file"); sWhat.style.flex = "0 0 auto";
+  const tSel = makePicker("pick a voice", "Target voice: an audio or video file from ComfyUI's input folder. Type to search."); tSel.el.classList.add("full");
+  const tRow = el("div", "gas-row"); const tLoad = btn("Load", "Pick a voice file from your computer.", "t"); const tRec = btn("● Record", "Record the target voice.", "rec t"); const tPlay = btn("▶", "Play the target voice", "t");
+  tLoad.style.flex = tRec.style.flex = "1"; tRow.append(tLoad, tRec, tPlay);
+  const adv = el("div", "gas-adv", "▸ Advanced");
+  const sel = (opts) => { const s = el("select"); for (const o of opts) { const op = el("option", null, o); op.value = o; s.append(op); } return s; };
+  const vcInputs = { language: sel(["English"]), device: sel(["auto", "cuda", "xpu", "cpu", "mps"]), exaggeration: el("input"), temperature: el("input"),
+    cfg_weight: el("input"), passes: el("input"), chunk: el("input"), chunk_method: sel(["smart", "fixed"]) };
+  for (const [k, i] of Object.entries(vcInputs)) {
+    if (i.tagName === "INPUT") { i.type = "number"; i.step = k === "chunk" ? 5 : k === "passes" ? 1 : 0.05; i.style.width = "56px"; } else i.style.width = "76px";
+    i.onchange = () => setVc(node, { [k]: i.tagName === "INPUT" ? +i.value : i.value });
+  }
+  const advBox = el("div", "gas-col"); advBox.style.display = "none";
+  advBox.append(wRow("language", vcInputs.language), wRow("device", vcInputs.device), wRow("exaggeration", vcInputs.exaggeration), wRow("temperature", vcInputs.temperature),
+    wRow("cfg_weight", vcInputs.cfg_weight), wRow("passes", vcInputs.passes, "refinement_passes: more passes sound more like the target."),
+    wRow("chunk length", vcInputs.chunk, "max_chunk_duration in seconds (0 = no chunks)."), wRow("chunk method", vcInputs.chunk_method, "smart cuts near silence."));
+  const putSeg = el("div", "gas-seg"); putSeg.style.display = "flex"; const pNew = el("span", "on", "New track"), pRep = el("span", null, "Replace clip"); pNew.style.flex = pRep.style.flex = "1"; pNew.style.textAlign = pRep.style.textAlign = "center"; putSeg.append(pNew, pRep);
+  putSeg.title = "New track: the new voice goes on its own track and the original is muted, so you can compare. Replace clip: the new voice takes the original's place.";
+  const bConv = btn("Convert", "Run the ChatterBox voice changer.", "pk"); bConv.style.flex = "0 0 auto";
+  const bar = el("div", "gas-bar"); bar.style.flex = "0 0 5px"; bar.append(el("div"));
+  const cvSt = el("div", "gas-msg", "");
+  const lab = (t) => el("div", "gas-gl", t);
+  side.append(sHd, lab("Converting"), sWhat, lab("Target voice (input folder)"), tSel.el, tRow, adv, advBox, lab("Put result on"), putSeg, bConv, bar, cvSt);
+  const edBody = el("div", "gas-edb"); edBody.append(edLeft, side);
+  edView.append(ehd, edBody);
+
+  // --- main timeline
+  const tlPn = el("div", "gas-pn");
+  const tl = el("div", "gas-tl");
+  const cv = el("canvas", "tl"); cv.width = 800; cv.height = 276;
+  tl.append(cv);
+  const tlRow = el("div", "gas-row"); tlRow.style.marginTop = "4px";
+  const bPlay = btn("▶ Play all", "Play the whole file. Click a pink box to play one clip; drag across the waveform to scrub.", "sm");
+  const bStop = btn("■", "Stop", "sm");
+  const now = el("span", "gas-msg", ""); now.style.cssText = "flex:1;text-align:right;";
+  tlRow.append(bPlay, bStop, now);
+  const out = el("div", "gas-out", "");
+  tlPn.append(tl, tlRow, out);
+  const msg = el("div", "gas-msg", "");
+
+  // --- bypass switch: the node does nothing, the latent passes straight through, and the panel greys out
+  const byRow = el("label", "gas-by"); const byBox = el("input"); byBox.type = "checkbox";
+  byRow.title = "On: the node does nothing. The latent passes straight through, audio is silence and text is empty.";
+  const byNote = el("span", "gas-gl", "");
+  byRow.append(byBox, el("span", null, "Bypass"), byNote);
+  const body = el("div", "gas-body"); body.append(mainView, edView, tlPn, trPn);
+  g.syncBypass = () => { const on = !!W(node, "bypass")?.value; byBox.checked = on; body.classList.toggle("off", on);
+    byNote.textContent = on ? "bypassed: the latent passes straight through, nothing is added" : ""; if (on) stop(node); };
+  byBox.onchange = () => { const w = W(node, "bypass"); if (w) w.value = byBox.checked; g.syncBypass(); node.setDirtyCanvas?.(true, true); };
+  root.append(credit, byRow, body, msg); g.trPn = trPn;
+  swallow(root);
+  Object.assign(g, { root, mainView, edView, tlPn, mainFile, pickIn, tSel, sWhat, inSec, inOv, inN, inName, inVae, secLabel, nLabel, vcInputs,
+                     cv, now, out, msg, bSplit, ec, eov, eInfo, eXfN, eUnlock, eSnap, bSide, side, pNew, pRep });
+  const say = (t) => { msg.textContent = t || ""; };
+  g.say = say;
+
+  // --- files
+  const pick = (cb) => { const f = el("input"); f.type = "file"; f.accept = "audio/*,video/*"; f.onchange = () => f.files[0] && cb(f.files[0]); f.click(); };
+  const dropOn = (box, cb) => box.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); box.classList.remove("drag"); const f = e.dataTransfer?.files?.[0]; if (f) cb(f); });
+  const asAudio = async (rel) => {                // a video: the server pulls its sound out into a wav first
+    if (!rel || !/\.(mp4|mov|mkv|webm|m4v|avi)$/i.test(rel)) return rel;
+    say("Getting the sound out of " + base(rel) + "…");
+    const r = await (await api.fetchApi(ROUTE + "/extract", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ file: rel }) })).json();
+    if (!r.ok) throw new Error(r.error);
+    return r.file;
+  };
+  const setMainRel = async (rel) => {
+    g.pending = null;
+    try { rel = await asAudio(rel); } catch (e) { say(e.message); return; }
+    stop(node); const w = W(node, "audio_file"); if (w) w.value = rel;
+    setEditState(node, {}); const s = stacks(); s.u = []; s.r = []; g.sel = null; g.selBlock = -1; g.split = false; say(""); await reload(node, true);
+  };
+  const setMain = async (file, name) => { try { say("Uploading…"); await setMainRel(await upload(file, name)); } catch (e) { say("Couldn't load: " + e.message); } };
+  const setTarget = async (file, name) => { try { say("Uploading…"); setVc(node, { target: await asAudio(await upload(file, name)) }); say(""); paintFiles(node); } catch (e) { say("Couldn't load: " + e.message); } };
+  g.refreshFiles = async () => { g.files = await inputAudio(); paintFiles(node); };
+  bLoad.onclick = () => pick((f) => setMain(f));
+  dropOn(mainFile.box, (f) => setMain(f));
+  pickIn.onSelect = (f) => { g.pending = f === settings(node).audio_file ? null : f; stop(node); paintFiles(node); };   // picked: shown, not loaded
+  bLoadPick.onclick = () => { const f = g.pending; g.pending = null; if (f) setMainRel(f); paintFiles(node); };
+  pickIn.onOpen = () => g.refreshFiles();
+  mainFile.x.onclick = () => setMainRel("");
+  const playBuf = (b) => { stop(node); const s = ctx().createBufferSource(); s.buffer = b; s.connect(ctx().destination); s.start(); g.node_src = s; };
+  const mStop = el("span", "gas-ic", "■"); mStop.title = "Stop"; mainFile.box.insertBefore(mStop, mainFile.x);
+  mainFile.play.title = "Play the whole audio";
+  let pendAudio = null;
+  mainFile.play.onclick = () => {
+    if (g.pending) { stop(node); pendAudio?.pause(); pendAudio = new Audio(viewURL(g.pending)); pendAudio.play().catch(() => say("Couldn't play that file.")); return; }   // picked but not loaded: just listen
+    if (!g.buf) { say("Load or record audio first."); return; } play(node, g.ph > 0.02 && g.ph < g.buf.duration - 0.05 ? g.ph : 0, g.buf.duration); };
+  mStop.onclick = () => { stop(node); pendAudio?.pause(); pendAudio = null; };
+  tSel.onPick = async (f) => { try { setVc(node, { target: await asAudio(f) }); say(""); } catch (e) { say(e.message); } paintFiles(node); };
+  tSel.onOpen = () => g.refreshFiles();
+  tLoad.onclick = () => pick((f) => setTarget(f));
+  tPlay.onclick = async () => { const t = vcState(node).target; if (!t) { say("Pick a target voice first."); return; } try { playBuf(await decodeRel(t)); } catch (e) { say(e.message); } };
+
+  // --- recording
+  const record = (button, status, done, idle) => async () => {
+    if (g.rec) { g.rec.stop(); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mr = new MediaRecorder(stream); const parts = []; const t0 = Date.now();
+      mr.ondataavailable = (e) => parts.push(e.data);
+      const tick = setInterval(() => { status.textContent = "● recording " + ((Date.now() - t0) / 1000).toFixed(1) + "s"; }, 100);
+      mr.onstop = async () => {
+        clearInterval(tick); stream.getTracks().forEach((t) => t.stop()); g.rec = null;
+        button.classList.remove("on"); button.textContent = idle;
+        try { const b = await ctx().decodeAudioData(await new Blob(parts).arrayBuffer());
+          status.textContent = "kept " + b.duration.toFixed(1) + "s";
+          await done(toWav(b), `rec_${new Date().toISOString().replace(/[:.]/g, "-")}.wav`); }
+        catch (e) { status.textContent = ""; say("Recording failed: " + e.message); }
+      };
+      g.rec = mr; mr.start(); button.classList.add("on"); button.textContent = "■ Stop";
+    } catch (e) { say("Microphone not available: " + e.message); }
+  };
+  bRec.onclick = record(bRec, msg, setMain, "● Record");
+  tRec.onclick = record(tRec, cvSt, setTarget, "● Record");
+
+  // --- main buttons
+  bSplit.onclick = async () => {
+    const s = settings(node); if (!s.audio_file) { say("Load or record audio first."); return; }
+    bSplit.disabled = true; say("Splitting…");
+    const post = async (route, body) => (await api.fetchApi(ROUTE + route, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+    try {
+      const r = await post("/split", { ...s, vc: vcState(node), edit: editState(node) });
+      if (!r.ok) say(r.error);
+      else { const v = await post("/save", { split_name: s.split_name }); g.split = true;
+        say(v.ok ? `Saved ${v.count} clips (${r.frames} frames each) to ${v.folder}` : v.error); }
+    } catch (e) { say("Split failed: " + e.message); }
+    bSplit.disabled = false; paint(node);
+  };
+  bClear.onclick = async () => {
+    try { await api.fetchApi(ROUTE + "/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ split_name: settings(node).split_name }) }); } catch { }
+    g.split = false; say("Temp clips cleared, including every Run folder for this split_name. (Saved clips in output stay.)"); paint(node);
+  };
+  bPlay.onclick = () => { if (g.clips.length) play(node, 0, g.clips[g.clips.length - 1].e); };
+  bStop.onclick = () => stop(node);
+  cv.addEventListener("pointerdown", (e) => {
+    const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * cv.width, y = (e.clientY - r.top) / r.height * cv.height;
+    const t = x / cv.width * span(g);
+    if (y > 144) { const hit = g.clips.map((c, i) => ({ c, i })).filter(({ c, i }) => t >= c.s && t < c.e && Math.abs(y - (166 + (i % 2) * 44)) < 22).pop();
+      if (hit) { play(node, hit.c.s, hit.c.e, hit.i); return; } }
+    stop(node); cv.setPointerCapture(e.pointerId); g.mdrag = true; scrubMain(e.shiftKey ? snapMain(t) : t);   // drag anywhere off the clip boxes to scrub
+  });
+  cv.addEventListener("pointermove", (e) => { if (!g.mdrag) return; const r = cv.getBoundingClientRect(); const t = (e.clientX - r.left) / r.width * span(g); scrubMain(e.shiftKey ? snapMain(t) : t); });
+  function snapMain(t) {                           // Shift: the playhead jumps to the nearest clip start or end
+    const pts = [0, ...g.clips.flatMap((c) => [c.s, c.e]), ...g.E.unlocks.flat()], tol = span(g) * 14 / cv.getBoundingClientRect().width;
+    let best = t, bd = tol; for (const p of pts) { const d = Math.abs(p - t); if (d < bd) { bd = d; best = p; } } return best;
+  }
+  cv.addEventListener("pointerup", () => { g.mdrag = false; if (g.grain) { try { g.grain.stop(); } catch { } g.grain = null; } });
+  function scrubMain(t) {                          // move the playhead and play a short grain there, so dragging "searches" the sound
+    g.ph = Math.max(0, Math.min(span(g), t));
+    if (g.grain) { try { g.grain.stop(); } catch { } }
+    if (g.buf && g.ph < g.buf.duration - 0.01) { if (ctx().state === "suspended") ctx().resume(); const s = ctx().createBufferSource(); s.buffer = g.buf; s.connect(ctx().destination); s.start(0, g.ph, 0.09); g.grain = s; }
+    paint(node);
+  }
+
+  // --- the editor
+  const T = () => totalLen(g.E);
+  const X = (t) => HW + (t - g.v0) / (g.v1 - g.v0) * (ec.width - HW), TT = (x) => g.v0 + (x - HW) / (ec.width - HW) * (g.v1 - g.v0);
+  g.X = X;
+  const laneAt = (y) => (y < RH ? -1 : Math.floor((y - RH) / LH));
+  const pushUndo = () => { const s = stacks(); s.u.push(JSON.stringify(g.E)); if (s.u.length > 80) s.u.shift(); s.r = []; };
+  const rerender = () => {
+    if (!g.src) return;
+    const E = g.E, plain = segsPlain(E, g.src.duration);
+    g.buf = trivial(E, g.src.duration) ? g.src : renderEdit(E, g.src, g.blockBufs, false);
+    g.mainBuf = plain ? g.src : (E.blocks.length || !audible(E, 0) ? renderEdit(E, g.src, g.blockBufs, true) : g.buf);
+    g.ph = Math.min(g.ph, T()); g.v1 = Math.min(Math.max(g.v1, g.v0 + 0.3), Math.max(T(), 0.3)); g.v0 = Math.max(0, Math.min(g.v0, g.v1 - 0.3));
+    g.dirty = true; paint(node);
+  };
+  g.rerender = rerender;
+  const edit = (fn) => { if (!g.src) return; stop(node); pushUndo(); const full = g.v1 - g.v0 >= T() - 1e-6; fn(g.E); mergeSegs(g.E); pruneTracks(g.E); if (g.selBlock >= g.E.blocks.length) g.selBlock = -1; if (full) { g.v0 = 0; g.v1 = T(); } rerender(); };
+  const needSel = () => { if (!g.sel || g.sel[1] - g.sel[0] < 1e-6) { say("Drag across Main to select a stretch first."); return null; } return g.sel; };
+  const zoom = (f, at) => { const tot = T(), w = Math.max(0.3, Math.min(tot, (g.v1 - g.v0) * f)), c = at ?? (g.v0 + g.v1) / 2, r = (c - g.v0) / ((g.v1 - g.v0) || 1);
+    g.v0 = Math.max(0, Math.min(tot - w, c - w * r)); g.v1 = g.v0 + w; paint(node); };
+  const snapEd = (t) => {                          // Shift: the playhead jumps to the nearest edit point, clip edge, selection or unlock edge
+    const E = g.E, pts = [0, T(), ...joins(E).map((j) => j.t), ...E.blocks.flatMap((b) => [b.pos, b.pos + b.len]), ...E.unlocks.flat(), ...(g.sel || [])];
+    const tol = (g.v1 - g.v0) * 14 / ((ec.getBoundingClientRect().width || 400) * (ec.width - HW) / ec.width);
+    let best = t, bd = tol; for (const p of pts) { const d = Math.abs(p - t); if (d < bd) { bd = d; best = p; } } return best;
+  };
+  const scrub = (t) => {                           // move the playhead and play a short grain there, so dragging "searches" the sound
+    g.ph = Math.max(0, Math.min(T(), t));
+    if (g.grain) { try { g.grain.stop(); } catch { } }
+    if (g.buf && g.ph < g.buf.duration - 0.01) { const s = ctx().createBufferSource(); s.buffer = g.buf; const gn = ctx().createGain(); gn.gain.value = 0.9; s.connect(gn); gn.connect(ctx().destination); s.start(0, g.ph, 0.09); g.grain = s; }
+    paint(node);
+  };
+  const unlockedAll = (a, b) => g.E.unlocks.some(([x, y]) => x <= a + 1e-6 && y >= b - 1e-6);
+  zIn.onclick = () => zoom(0.6); zOut.onclick = () => zoom(1.6); zFit.onclick = () => { g.v0 = 0; g.v1 = T(); paint(node); };
+  eHome.onclick = () => { stop(node); g.ph = 0; g.v1 -= g.v0; g.v0 = 0; paint(node); };
+  eIn.onclick = () => { const t = snap(g.ph); g.sel = [t, Math.max(t, g.sel && g.sel[1] > t ? g.sel[1] : T())]; paint(node); };
+  eOut.onclick = () => { const t = snap(g.ph); g.sel = [Math.min(t, g.sel && g.sel[0] < t ? g.sel[0] : 0), t]; paint(node); };
+  eSnap.onclick = () => { SNAP = !SNAP; paint(node); };
+  eRip.onclick = () => { const s = needSel(); if (!s) return; edit((E) => opRipple(E, s[0], s[1])); g.ph = s[0]; g.sel = null; paint(node); };
+  eTrim.onclick = () => { const s = needSel(); if (!s) return; edit((E) => opTrim(E, s[0], s[1])); g.ph = 0; g.sel = null; g.v0 = 0; g.v1 = T(); paint(node); say(`Trimmed to ${(s[1] - s[0]).toFixed(2)}s.`); };
+  eSil.onclick = () => { const s = needSel(); if (!s) return; edit((E) => opSilence(E, s[0], s[1])); };
+  eSpace.onclick = () => { const d = Math.max(1 / FPS, snap(Math.max(0.01, +eSpaceN.value || 1))), t = snap(g.ph); edit((E) => opSpace(E, t, d)); g.sel = [t, t + d]; paint(node); };
+  const doCopy = () => { const s = needSel(); if (!s) return false; g.clipb = opCopy(g.E, s[0], s[1]); say(`Copied ${(s[1] - s[0]).toFixed(2)}s.`); return true; };
+  const doCut = () => { const s = g.sel; if (!doCopy()) return; edit((E) => opRipple(E, s[0], s[1])); g.ph = s[0]; g.sel = null; paint(node); };
+  const doPaste = () => { if (!g.clipb?.length) { say("Nothing copied yet."); return; } const t = snap(g.ph); let d = 0; edit((E) => { d = opPaste(E, t, g.clipb); }); g.sel = [t, t + d]; paint(node); };
+  eUnlock.onclick = () => { const s = needSel(); if (!s) return; const lock = unlockedAll(s[0], s[1]); edit((E) => (lock ? removeUnlock(E, s[0], s[1]) : addUnlock(E, s[0], s[1]))); };
+  eXfAll.onclick = () => edit((E) => E.segs.forEach((s, i) => { if (i > 0 && !s.xf) s.xf = E.xfDefault; }));
+  eXfN.onchange = () => { g.E.xfDefault = Math.max(1, Math.round(+eXfN.value || 12)); g.dirty = true; };
+  const restore = (from, to) => { const u = from.pop(); if (!u) { say("Nothing to " + (from === stacks().u ? "undo." : "redo.")); return; } stop(node); to.push(JSON.stringify(g.E)); g.E = JSON.parse(u); g.sel = null; g.selBlock = -1; rerender(); };
+  eUndo.onclick = () => restore(stacks().u, stacks().r);
+  eRedo.onclick = () => restore(stacks().r, stacks().u);
+  const delBlock = () => { const i = g.selBlock; if (i < 0) return; g.selBlock = -1; edit((E) => E.blocks.splice(i, 1)); };
+  eDup.onclick = () => {
+    if (!g.src) return;
+    const E0 = g.E, from = g.activeTr >= 0 && g.activeTr < E0.tracks.length ? g.activeTr : 0;
+    let copies = [];
+    if (from === 0) {                                        // Main's pieces become clips that point at the same file
+      let p = 0;
+      for (const sg of E0.segs) { const l = segLen(sg); if (sg.sil == null && l > 1e-6) copies.push({ rel: g.srcRel, pos: p, off: sg.a, len: l, fin: 0, fout: 0, dur: g.src.duration }); p += l; }
+      g.blockBufs.set(g.srcRel, g.src);
+    } else copies = E0.blocks.filter((b) => b.tr === from).map((b) => ({ ...b }));
+    if (!copies.length) { say(`${E0.tracks[from].name} is empty, so there's nothing to duplicate.`); return; }
+    const nm = E0.tracks[from].name;
+    edit((E) => { E.tracks.push({ name: trackName(nm + " copy"), keep: true }); const tr = E.tracks.length - 1; for (const b of copies) E.blocks.push({ ...b, tr }); });
+    g.activeTr = g.E.tracks.length - 1; g.selBlock = -1; paint(node);
+    say(`Duplicated ${nm} onto ${g.E.tracks[g.activeTr].name}. Both play now: press M on one to mute it.`);
+  };
+  eBlade.onclick = () => {
+    const t = snap(g.ph), hit = g.E.blocks.map((b, i) => ({ b, i })).filter(({ b, i }) => t > b.pos + 1 / FPS && t < b.pos + b.len - 1 / FPS
+      && (g.selBlock >= 0 ? g.selBlock === i : g.activeTr > 0 ? b.tr === g.activeTr : true));
+    if (!hit.length) { say("Razor cuts a clip on the extra tracks under the playhead. On Main, drag a selection and use Ripple delete or Silence."); return; }
+    edit((E) => { for (const { b } of hit) { const k = t - b.pos; E.blocks.push({ ...b, pos: t, off: b.off + k, len: b.len - k, fin: 0 }); b.len = k; b.fout = 0; } });
+  };
+  const trackName = (n) => { const names = new Set(g.E.tracks.map((t) => t.name)); let k = n.slice(0, 12), i = 2; while (names.has(k)) k = n.slice(0, 10) + " " + i++; return k; };
+  const addBlock = async (file, name, where) => {   // a file from the computer: upload it, then put it on a track
+    if (!g.src) { say("Load the main audio first."); return; }
+    try { say("Adding…"); await addRel(await upload(file, name), where); } catch (e) { say("Couldn't add: " + e.message); }
+  };
+  const addRel = async (rel0, where = {}) => {       // a file already in the input folder
+    if (!g.src) { say("Load the main audio first."); return; }
+    try { const rel = await asAudio(rel0); const b = await decodeRel(rel); g.blockBufs.set(rel, b);
+      const t = snap(where.pos ?? g.ph), nm = /^rec_/.test(base(rel)) ? "Rec" : base(rel).replace(/\.[^.]+$/, "");
+      edit((E) => {
+        let tr = where.tr === "new" ? -1
+          : where.tr > 0 && where.tr < E.tracks.length ? where.tr                          // the track it was dropped on / picked for
+          : g.activeTr > 0 && g.activeTr < E.tracks.length ? g.activeTr                          // the track you're working in
+          : E.tracks.findIndex((k, i) => i > 0 && !E.blocks.some((x) => x.tr === i));          // else an empty track you added
+        if (where.tr === "new") tr = -1;
+        if (tr < 0) { E.tracks.push({ name: trackName(nm === "Rec" ? "Rec 1" : nm) }); tr = E.tracks.length - 1; }
+        E.blocks.push({ rel, pos: t, off: 0, len: b.duration, fin: 0, fout: 0, dur: b.duration, tr });
+      });
+      const k = g.E.blocks.length - 1; g.selBlock = k; g.activeTr = g.E.blocks[k].tr; g.sel = null;
+      say(`Added ${base(rel)} on ${g.E.tracks[g.activeTr].name} at ${t.toFixed(2)}s.`); paint(node); }
+    catch (e) { say("Couldn't add: " + e.message); }
+  };
+  const addTrack = () => { edit((F) => { F.tracks.push({ name: trackName("Track " + F.tracks.length), keep: true }); }); g.activeTr = g.E.tracks.length - 1; paint(node); };
+
+  const openTrackPick = (lane) => {                  // click an empty track (or the lane under the last one): load audio onto it
+    const isNew = lane >= g.E.tracks.length, where = isNew ? { tr: "new", pos: 0 } : { tr: lane, pos: 0 };
+    if (!isNew) { g.activeTr = lane; paint(node); }
+    trPick.onToggle = () => fit(node);              // the loader opens right under the tracks, inside the node (the node grows to fit)
+    trPick.onPick = (f) => addRel(f, where);
+    trPick.onExtra = () => pick((f) => addBlock(f, undefined, where));
+    trPick.onOpen = () => g.refreshFiles();
+    trPick.set(g.files, ""); trPick.open();
+  };
+  const recBtn = { classList: { add: () => { g.recOn = true; paint(node); }, remove: () => { g.recOn = false; paint(node); } }, textContent: "" };
+  const recNewTrack = record(recBtn, msg, (f, n) => addBlock(f, n, { tr: "new" }), "● Record");   // the ● Record button under the tracks
+  edView.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); });
+  edView.addEventListener("drop", (e) => {          // drop a file on a track to put it there, where you let go
+    e.preventDefault(); e.stopPropagation(); const f = e.dataTransfer?.files?.[0]; if (!f) return;
+    const r = ec.getBoundingClientRect(), inside = e.clientY >= r.top && e.clientY <= r.bottom && e.clientX >= r.left && e.clientX <= r.right;
+    if (!inside) { addBlock(f); return; }
+    const [x, y] = exy(e), lane = laneAt(y);
+    addBlock(f, undefined, { tr: lane >= 1 && lane < g.E.tracks.length ? lane : -1, pos: x > HW ? Math.max(0, TT(x)) : undefined });
+  });
+  const edPlay = () => { if (g.playing >= 0 || g.node_src) { stop(node); return; } const s = g.sel && g.sel[1] - g.sel[0] > 1e-6 ? g.sel : [g.ph >= T() - 0.02 ? 0 : g.ph, T()]; play(node, s[0], s[1], 0); };
+  ePlay.onclick = edPlay; eStop.onclick = () => stop(node);
+  edView.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    const k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey;
+    const hit = (fn) => { e.preventDefault(); fn(); };
+    if (k === " ") hit(edPlay);
+    else if (k === "delete" || k === "backspace") hit(() => (g.selBlock >= 0 && !g.sel ? delBlock() : !g.sel && g.activeTr > 0 ? g.delTrack(g.activeTr) : eRip.onclick()));
+    else if (c && k === "z" && e.shiftKey || c && k === "y") hit(eRedo.onclick);
+    else if (c && k === "z") hit(eUndo.onclick);
+    else if (c && k === "c") hit(doCopy);
+    else if (c && k === "x") hit(doCut);
+    else if (c && k === "v") hit(doPaste);
+    else if (k === "i") hit(eIn.onclick);
+    else if (k === "o") hit(eOut.onclick);
+    else if (k === "w") hit(eBlade.onclick);
+    else if (k === "f") hit(zFit.onclick);
+    else if (k === "home") hit(eHome.onclick);
+  });
+  const exy = (e) => { const r = ec.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * ec.width, (e.clientY - r.top) / r.height * ec.height]; };
+  ec.addEventListener("pointerdown", (e) => {
+    if (!g.src) return;
+    ec.setPointerCapture(e.pointerId); edView.focus();
+    const [x, y] = exy(e), t = TT(x), lane = laneAt(y), E = g.E;
+    if (x < HW) {                                                  // track header: M, S, and "+ Add track" under the last track
+      const hit = headerHit(x, y);
+      if (hit === "M") edit((F) => { F.tracks[lane].mute = !F.tracks[lane].mute; });
+      else if (hit === "S") edit((F) => { F.tracks[lane].solo = !F.tracks[lane].solo; });
+      else if (hit === "rec") recNewTrack();
+      else if (hit === "add") { edit((F) => { F.tracks.push({ name: trackName("Track " + F.tracks.length), keep: true }); }); g.activeTr = g.E.tracks.length - 1; paint(node); }
+      else if (hit === "del") delTrack(lane);
+      else if (lane >= 0 && lane < E.tracks.length) { g.activeTr = g.activeTr === lane ? -1 : lane; paint(node); }   // click a track's name to work in it
+      return;
+    }
+    if (lane < 0) { stop(node); g.drag = { kind: "scrub" }; scrub(e.shiftKey ? snapEd(t) : t); return; }
+    if (lane === 0) {
+      const top = RH;
+      for (const j of joins(E)) {
+        const jx = X(j.t), h = j.xf / FPS / 2;
+        if (j.xf && (Math.abs(x - X(j.t - h)) < 8 || Math.abs(x - X(j.t + h)) < 8)) { g.drag = { kind: "xf", i: j.i, jt: j.t, undo: false }; return; }
+        if (Math.abs(x - jx) < 11 && y < top + 24) { edit((F) => { const s = F.segs[j.i]; if (s.xf) delete s.xf; else s.xf = F.xfDefault; }); return; }
+      }
+      g.selBlock = -1;
+      g.drag = { kind: "sel", t0: snap(Math.max(0, Math.min(T(), t))), moved: false };
+      return;
+    }
+    const i = lane < E.tracks.length ? E.blocks.findIndex((b) => (b.tr || 1) === lane && t >= b.pos && t <= b.pos + b.len) : -1;
+    g.selBlock = i; g.sel = null;
+    if (i >= 0) {
+      const b = E.blocks[i], x0 = X(b.pos), x1 = X(b.pos + b.len), ly = y - RH - lane * LH;
+      const kind = ly < 24 && x - x0 < 16 ? "fin" : ly < 24 && x1 - x < 16 ? "fout" : x - x0 < 8 ? "trimL" : x1 - x < 8 ? "trimR" : e.altKey ? "copy" : (e.ctrlKey || e.metaKey) ? "slip" : "move";
+      g.drag = { kind, i, t0: t, b0: { ...b }, undo: false };
+    } else if (lane >= 1 && lane < E.tracks.length && !E.blocks.some((b) => b.tr === lane)) { openTrackPick(lane); return; }   // empty track: load onto it
+    else if (lane === E.tracks.length) { openTrackPick(lane); return; }                         // the lane under the last track: load audio onto a new track
+    else g.ph = Math.max(0, Math.min(T(), snap(t)));
+    paint(node);
+  });
+  const delTrack = (lane) => {                       // remove an extra track and everything on it (Undo brings it back)
+    if (!(lane > 0 && lane < g.E.tracks.length)) return;
+    const name = g.E.tracks[lane].name, n = g.E.blocks.filter((b) => b.tr === lane).length;
+    edit((F) => { F.blocks = F.blocks.filter((b) => b.tr !== lane); for (const b of F.blocks) if (b.tr > lane) b.tr--; F.tracks.splice(lane, 1); });
+    g.selBlock = -1; g.activeTr = -1; say(`Removed ${name}` + (n ? ` and its ${n} clip${n > 1 ? "s" : ""}` : "") + ". Undo brings it back.");
+  };
+  g.delTrack = delTrack;
+  const TIPS = { name: "Click to work in this track: Record and Razor use it. Click again to let go.", M: "Mute: silence this track (it isn't heard or split)", S: "Solo: hear only this track (and any other soloed ones)",
+                 add: "Add a new empty track. Then click it to load audio, or drop a file on it.", rec: "Record from the microphone onto a new track, at the playhead. Click again to stop.", del: "Remove this track and everything on it (Undo brings it back)" };
+  function headerHit(x, y) {
+    const lane = laneAt(y), ly = y - RH - lane * LH, E = g.E;
+    if (x >= HW || lane < 0) return null;
+    if (lane === E.tracks.length) return x > 6 && x < HW - 6 ? (ly > 8 && ly < 40 ? "add" : ly > 46 && ly < 78 ? "rec" : null) : null;
+    if (lane > E.tracks.length) return null;
+    if (ly > 44 && ly < 76 && x > 8 && x < 44) return "M";
+    if (ly > 44 && ly < 76 && x > 50 && x < 86) return "S";
+    if (lane > 0 && ly > 6 && ly < 34 && x > HW - 30) return "del";
+    if (ly < 40) return "name";
+    return null;
+  }
+  // the mouse pointer shows what a click would do: [ and ] trim an edge, + copies (Alt), the arrows-in-a-box slips (Ctrl), a hand moves
+  const svgCur = (body, hx, hy, fb) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32' fill='none' stroke-linecap='round' stroke-linejoin='round'><g stroke='#000' stroke-width='5'>${body}</g><g stroke='#fff' stroke-width='2.2'>${body}</g></svg>`)}") ${hx} ${hy}, ${fb}`;
+  const CUR = {
+    trimL: svgCur("<path d='M14 5H8V27H14'/><path d='M14 16H27M22 11l5 5-5 5'/>", 8, 16, "w-resize"),
+    trimR: svgCur("<path d='M18 5H24V27H18'/><path d='M18 16H5M10 11l-5 5 5 5'/>", 24, 16, "e-resize"),
+    slip: svgCur("<path d='M5 6V26M27 6V26'/><path d='M9 16H23M13 12l-4 4 4 4M19 12l4 4-4 4'/>", 16, 16, "ew-resize"),
+    fin: svgCur("<path d='M5 26L24 7V26Z'/>", 5, 8, "nesw-resize"),
+    fout: svgCur("<path d='M27 26L8 7V26Z'/>", 27, 8, "nwse-resize"),
+  };
+  const hoverCursor = (e) => {
+    const [x, y] = exy(e); if (headerHit(x, y)) return "pointer";
+    if (x < HW || !g.src) return "";
+    const lane = laneAt(y), t = TT(x), E = g.E;
+    if (lane < 1 || lane >= E.tracks.length) return "";
+    const b = E.blocks.find((k) => (k.tr || 1) === lane && t >= k.pos && t <= k.pos + k.len); if (!b) return "pointer";
+    const x0 = X(b.pos), x1 = X(b.pos + b.len), ly = y - RH - lane * LH;
+    return ly < 24 && x - x0 < 16 ? CUR.fin : ly < 24 && x1 - x < 16 ? CUR.fout : x - x0 < 8 ? CUR.trimL : x1 - x < 8 ? CUR.trimR : e.altKey ? "copy" : (e.ctrlKey || e.metaKey) ? CUR.slip : "grab";
+  };
+  const keyCursor = (e) => {                       // pressing or letting go of Alt / Ctrl while the mouse rests on a clip
+    if (!["Alt", "Control", "Meta"].includes(e.key) || g.view !== "edit" || !ec.isConnected || !g.hov || g.drag || !ec.matches(":hover")) return;
+    if (e.key === "Alt") e.preventDefault();       // so Alt doesn't jump to the browser's menu
+    ec.style.cursor = hoverCursor({ clientX: g.hov.clientX, clientY: g.hov.clientY, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
+  };
+  window.addEventListener("keydown", keyCursor, true); window.addEventListener("keyup", keyCursor, true);
+  ec.addEventListener("pointermove", (e) => {
+    g.hov = { clientX: e.clientX, clientY: e.clientY };
+    if (!g.drag) { const [x, y] = exy(e), h = headerHit(x, y); ec.title = h ? TIPS[h] : ""; ec.style.cursor = hoverCursor(e); }
+    const d = g.drag; if (!d) return;
+    const [x, y] = exy(e), t = TT(x);
+    if (d.kind === "scrub") { scrub(e.shiftKey ? snapEd(t) : t); return; }
+    if (d.kind === "sel") {
+      const t1 = snap(Math.max(0, Math.min(T(), t)));
+      if (Math.abs(t1 - d.t0) > 1e-6) { d.moved = true; g.sel = [Math.min(d.t0, t1), Math.max(d.t0, t1)]; }
+    } else if (d.kind === "xf") {
+      if (!d.undo) { pushUndo(); d.undo = true; }
+      g.E.segs[d.i].xf = Math.max(1, Math.min(96, Math.round(Math.abs(t - d.jt) * 2 * FPS)));
+    } else {
+      if (!d.undo) { pushUndo(); d.undo = true; }
+      if (d.kind === "copy") { g.E.blocks.push({ ...d.b0 }); d.i = g.E.blocks.length - 1; g.selBlock = d.i; d.kind = "move"; }   // Alt+drag: the original stays, a copy goes where you let go
+      const b = g.E.blocks[d.i], o = d.b0, dt = snap(t - d.t0), dur = o.dur ?? g.blockBufs.get(o.rel)?.duration ?? o.len;
+      if (d.kind === "move") { b.pos = Math.max(0, snap(o.pos + dt)); const ln = laneAt(y); if (ln >= 1 && ln < g.E.tracks.length) b.tr = ln; }
+      else if (d.kind === "slip") b.off = Math.max(0, Math.min(dur - o.len, o.off - (t - d.t0)));
+      else if (d.kind === "trimL") { const k = Math.max(-o.off, -o.pos, Math.min(o.len - 2 / FPS, dt)); b.pos = o.pos + k; b.off = o.off + k; b.len = o.len - k; }
+      else if (d.kind === "trimR") b.len = Math.max(2 / FPS, Math.min(dur - o.off, snap(o.len + dt)));
+      else if (d.kind === "fin") b.fin = Math.max(0, Math.min(b.len / 2, t - b.pos));
+      else if (d.kind === "fout") b.fout = Math.max(0, Math.min(b.len / 2, b.pos + b.len - t));
+    }
+    paint(node);
+  });
+  ec.addEventListener("pointerup", () => {
+    const d = g.drag; g.drag = null; if (!d) return;
+    if (d.kind === "scrub") { if (g.grain) { try { g.grain.stop(); } catch { } g.grain = null; } return; }
+    if (d.kind === "sel") { if (!d.moved) { g.sel = null; g.ph = d.t0; } paint(node); }
+    else if (d.undo) { stop(node); pruneTracks(g.E); rerender(); }
+  });
+  ec.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const [x] = exy(e);
+    if (e.shiftKey) { const w = g.v1 - g.v0, dd = (e.deltaY || e.deltaX) / 600 * w; g.v0 = Math.max(0, Math.min(T() - w, g.v0 + dd)); g.v1 = g.v0 + w; paint(node); }
+    else zoom(e.deltaY > 0 ? 1.25 : 0.8, TT(Math.max(HW, x)));
+  }, { passive: false });
+  let ovd = false;
+  const ovGo = (e) => { const r = eov.getBoundingClientRect(), c = (e.clientX - r.left) / r.width * T(), w = g.v1 - g.v0; g.v0 = Math.max(0, Math.min(T() - w, c - w / 2)); g.v1 = g.v0 + w; paint(node); };
+  eov.addEventListener("pointerdown", (e) => { eov.setPointerCapture(e.pointerId); ovd = true; ovGo(e); });
+  eov.addEventListener("pointermove", (e) => { if (ovd) ovGo(e); });
+  eov.addEventListener("pointerup", () => { ovd = false; });
+  bEdit.onclick = () => { if (!g.src) { say("Load or record audio first."); return; } g.v0 = 0; g.v1 = T(); g.sel = null; setView(node, "edit"); edView.focus(); };
+  bDone.onclick = async () => { stop(node); bDone.disabled = true; await commitEdit(node); bDone.disabled = false; g.split = false; openSide(false); setView(node, "main"); };
+
+  // --- voice changer sidebar
+  const openSide = (on) => {
+    if (on === g.sideOpen) return;
+    g.sideOpen = on; side.style.display = on ? "flex" : "none"; bSide.classList.toggle("on", on);
+    node.setSize([Math.max(minW(node), node.size[0] + (on ? SIDE_W : -SIDE_W)), node.size[1]]);
+    if (on) { g.refreshFiles(); api.fetchApi(ROUTE + "/vc_available").then((r) => r.json()).then((r) => { if (!r.ok) cvSt.textContent = "TTS Audio Suite isn't installed, so the voice changer can't run."; }).catch(() => { }); }
+    paint(node); fit(node);
+  };
+  bSide.onclick = () => openSide(!g.sideOpen); sX.onclick = () => openSide(false);
+  adv.onclick = () => { g.adv = !g.adv; advBox.style.display = g.adv ? "flex" : "none"; adv.textContent = (g.adv ? "▾" : "▸") + " Advanced"; fit(node); };
+  pNew.onclick = () => { g.vcPut = "new"; paint(node); }; pRep.onclick = () => { g.vcPut = "replace"; paint(node); };
+  bConv.onclick = async () => {
+    const v = vcState(node), E = g.E;
+    if (!g.src) return;
+    if (!v.target) { cvSt.textContent = "Pick, load or record a target voice first."; return; }
+    const sb = g.selBlock >= 0 ? E.blocks[g.selBlock] : null, bb = sb && g.blockBufs.get(sb.rel);
+    if (sb && !bb) { cvSt.textContent = "That clip's file is missing."; return; }
+    const range = sb ? null : (g.sel && g.sel[1] - g.sel[0] > 1e-6 ? [g.sel[0], g.sel[1]] : [0, T()]), whole = !sb && !(g.sel && g.sel[1] - g.sel[0] > 1e-6);
+    const piece = sb ? sliceBuf(bb, sb.off, sb.off + sb.len) : sliceBuf(g.mainBuf, range[0], range[1]);
+    const pos = sb ? sb.pos : range[0], from = sb ? E.tracks[sb.tr || 1].name : "Main";
+    stop(node); bConv.disabled = true; bar.classList.add("busy"); cvSt.textContent = "converting…";
+    try {
+      const rel = await upload(toWav(piece), `vc_${Date.now().toString(36)}.wav`, "geiru_audio/vc_src");
+      const r = await (await api.fetchApi(ROUTE + "/convert", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vc: { ...v, source: rel } }) })).json();
+      if (!r.ok) { cvSt.textContent = r.error; }
+      else {
+        const cb = await decodeRel(r.converted); g.blockBufs.set(r.converted, cb);
+        const len = Math.min(cb.duration, piece.duration), rep = g.vcPut === "replace";
+        edit((F) => {
+          if (rep && sb) Object.assign(sb, { rel: r.converted, off: 0, len, dur: cb.duration, fin: Math.min(sb.fin || 0, len / 2), fout: Math.min(sb.fout || 0, len / 2) });
+          else {
+            F.tracks.push({ name: trackName(from.slice(0, 9) + " VC") });
+            F.blocks.push({ rel: r.converted, pos, off: 0, len, fin: 0, fout: 0, dur: cb.duration, tr: F.tracks.length - 1 });
+            if (sb) F.tracks[sb.tr || 1].mute = true;
+            else if (rep) opSilence(F, range[0], range[1]);
+            else if (whole) F.tracks[0].mute = true;
+          }
+        });
+        cvSt.textContent = rep ? "converted · replaced" : sb || whole ? `converted · on a new track, ${from} is muted` : "converted · on a new track. Silence or mute the original stretch to hear only the new voice.";
+      }
+    } catch (e) { cvSt.textContent = "Convert failed: " + e.message; }
+    bConv.disabled = false; bar.classList.remove("busy");
+  };
+
+  const dom = node.addDOMWidget("audio_splitter", "GEIRU_AUDIO_SPLITTER", root, { serialize: false, getMinHeight: () => contentHeight(root) ?? 400 });
+  dom.computeSize = (width) => [Math.max(width, minW(node)), contentHeight(root) ?? 400];
+  if (vcState(node).use !== "original") setVc(node, { use: "original" });
+  g.refreshFiles();
+  return g;
+}
+
+const span = (g) => Math.max(g.buf ? g.buf.duration : 0, g.clips.length ? g.clips[g.clips.length - 1].e : 0) || 1;
+
+function contentHeight(root0) {
+  const root = root0.querySelector(":scope > .gas-body") || root0, extra = root === root0 ? 0 : [...root0.children].filter((k) => k !== root && k.style.display !== "none").reduce((a, k) => a + k.offsetHeight + 6, 0);
+  const kids = [...root.children].filter((k) => k.style.display !== "none");
+  if (!root.isConnected || !root.offsetWidth || !kids.length) return null;
+  const h = kids.reduce((a, k) => a + k.offsetHeight, 0);
+  return h ? h + 6 * (kids.length - 1) + 10 + extra : null;
+}
+function fitIfChanged(node) {          // a redraw only re-fits the height when the contents got taller or shorter, so dragging the corner isn't fought
+  const g = node._gas, h = contentHeight(g.root);
+  if (h == null || h === g.fitH) return;
+  g.fitH = h; fit(node);
+}
+function fit(node) {
+  requestAnimationFrame(() => {
+    const min = node.computeSize?.();
+    if (!min || contentHeight(node._gas.root) == null) return;
+    if (Math.abs(node.size[1] - min[1]) > 2 || node.size[0] < minW(node)) {
+      node.setSize([Math.max(node.size[0], minW(node)), min[1]]);
+      node.setDirtyCanvas?.(true, true);
+    }
+  });
+}
+function setView(node, v) {
+  const g = node._gas; g.view = v;
+  g.mainView.style.display = v === "main" ? "flex" : "none";
+  g.edView.style.display = v === "edit" ? "block" : "none";
+  g.tlPn.style.display = v === "edit" ? "none" : "block";
+  g.trPn.style.display = v === "edit" || !g.tr ? "none" : "block"; if (v === "main") g.loadTr?.();
+  paintFiles(node); paint(node); fit(node);
+}
+
+// keep the edits: the edit list goes in the workflow, the mix of the unmuted tracks is rendered here and saved as its own wav
+async function commitEdit(node) {
+  const g = node._gas, rel = baseRel(node);
+  if (!g.src || !rel) { setEditState(node, {}); return; }
+  const E = g.E, st = { v: 2, base: rel, dur: g.src.duration, segs: E.segs, tracks: E.tracks,
+                        blocks: E.blocks.map(({ rel: r, pos, off, len, fin, fout, dur, tr }) => ({ rel: r, pos, off, len, fin, fout, dur, tr })),
+                        unlocks: E.unlocks, xfDefault: E.xfDefault, rendered: "" };
+  if (!trivial(E, g.src.duration)) {
+    try {
+      g.say("Saving the edited audio…");
+      const name = `${base(rel).replace(/\.[^.]+$/, "")}_${hash(JSON.stringify([st.segs, st.blocks, st.tracks, rel]))}.wav`;
+      st.rendered = await upload(toWav(g.buf), name, "geiru_audio/edited");
+      g.say(`Edits kept · ${g.buf.duration.toFixed(2)}s.`);
+    } catch (e) { g.say("Couldn't save the edited audio: " + e.message); return; }
+  }
+  setEditState(node, st); g.dirty = false;
+}
+
+// ------------------------------------------------------------------ painting
+function syncInputs(node) {
+  const g = node._gas, s = settings(node);
+  const set = (i, v) => { if (document.activeElement !== i) i.value = v; };
+  set(g.inSec, secTxt(clipFrames(s.clip_seconds))); set(g.inOv, s.overlap_frames); set(g.inN, s.number_of_clips); set(g.inName, s.split_name);
+  set(g.inVae, W(node, "audio_vae")?.value ?? "none"); set(g.eXfN, g.E.xfDefault);
+  g.secLabel.textContent = clipFrames(s.clip_seconds) + "f";
+  g.nLabel.textContent = g.clips.length ? String(g.clips.length) : "–";
+  const v = vcState(node);
+  for (const [k, i] of Object.entries(g.vcInputs)) set(i, v[k]);
+}
+const DUR = new Map();
+const fmtDur = (d) => (d == null ? "" : d >= 60 ? `${Math.floor(d / 60)}:${String(Math.floor(d % 60)).padStart(2, "0")}` : `${d.toFixed(1)}s`);
+// a dropdown with a search box on top: typing filters the list to file names that contain every word typed
+function makePicker(label, tip, extraLabel) {
+  const wrap = el("div", "gas-dd"), btn = el("button", "gas-dd-b"), pop = el("div", "gas-dd-pop"), q = el("input"), list = el("div", "gas-dd-list"), cnt = el("div", "gas-dd-more");
+  btn.title = tip; q.placeholder = "type to search… (Enter loads the top match)"; pop.style.display = "none";
+  pop.append(q, cnt, list); wrap.append(btn, pop);
+  if (extraLabel) { const xb = el("button", "gas-b t", extraLabel); xb.style.alignSelf = "flex-start"; pop.insertBefore(xb, cnt); xb.onclick = () => { close(); P.onExtra?.(); }; }
+  const P = { el: wrap, pop, files: [], cur: "", onPick: null, onOpen: null, onExtra: null };
+  let prev = null, prevBtn = null;                 // one preview at a time, plain <audio> so videos play their sound too
+  const stopPrev = () => { if (prev) { prev.pause(); prev = null; } if (prevBtn) { prevBtn.textContent = "▶"; prevBtn = null; } };
+  const preview = (f, b) => {
+    if (prevBtn === b) return stopPrev();
+    stopPrev(); prev = new Audio(viewURL(f)); prevBtn = b; b.textContent = "■";
+    prev.onended = stopPrev; prev.onerror = () => { b.textContent = "✕"; prev = null; prevBtn = null; };
+    prev.play().catch(() => { b.textContent = "✕"; prev = null; prevBtn = null; });
+  };
+  const close = () => { stopPrev(); pop.style.display = "none"; P.onToggle?.(false); };
+  const render = () => {
+    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const m = words.length ? P.files.filter((f) => { const n = f.toLowerCase(); return words.every((w) => n.includes(w)); }) : P.files;
+    stopPrev(); list.innerHTML = "";
+    for (const f of m.slice(0, 300)) {
+      const it = el("div", "gas-dd-i" + (f === P.cur ? " on" : "")), nm = el("span", "n", base(f)), du = el("span", "d", fmtDur(DUR.get(f))),
+            pb = el("span", "p", "▶"), lb = el("span", "l", "Load");
+      it.title = f + (P.selectMode ? "\nClick to pick it (then press Load)" : "\nClick to listen · Load to use it"); pb.title = "Listen (doesn't load it)"; lb.title = "Load this file";
+      it.append(nm, du, pb); if (!P.selectMode) it.append(lb); du._f = f;
+      it.onclick = P.selectMode ? () => { close(); P.onSelect?.(f); } : () => preview(f, pb);   // select mode: picking only chooses it
+      pb.onclick = (e) => { e.stopPropagation(); preview(f, pb); };
+      lb.onclick = (e) => { e.stopPropagation(); close(); P.onPick?.(f); };
+      list.append(it);
+    }
+    const need = m.slice(0, 300).filter((f) => !DUR.has(f));       // lengths: asked from the server for the files on show
+    if (need.length) api.fetchApi(ROUTE + "/durations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ files: need }) })
+      .then((r) => r.json()).then((r) => { if (!r.ok) return; for (const [k, v] of Object.entries(r.d)) DUR.set(k, v);
+        for (const d of list.querySelectorAll(".gas-dd-i .d")) d.textContent = fmtDur(DUR.get(d._f)); }).catch(() => { });
+    cnt.textContent = !m.length ? "no file names match" : m.length > 300 ? `showing 300 of ${m.length} — keep typing` : `${m.length} file${m.length === 1 ? "" : "s"}`;
+  };
+  P.open = () => { pop.style.display = "flex"; q.value = ""; render(); q.focus(); P.onOpen?.(); P.onToggle?.(true); };
+  btn.onclick = () => { if (pop.style.display !== "none") return close(); P.open(); };
+  q.addEventListener("input", render);
+  q.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); else if (e.key === "Enter") (P.selectMode ? list.querySelector(".gas-dd-i") : list.querySelector(".gas-dd-i .l"))?.click(); });
+  document.addEventListener("pointerdown", (e) => { if (pop.style.display !== "none" && !wrap.contains(e.target)) close(); }, true);
+  P.set = (files, cur) => { P.files = files; P.cur = cur || ""; btn.textContent = (P.cur ? base(P.cur) : label) + " ▾"; if (pop.style.display !== "none") render(); };
+  return P;
+}
+function fillPick(selEl, files, cur, first) {
+  const want = [first, ...files, ...(cur && !files.includes(cur) ? [cur] : [])];
+  if (selEl._sig !== want.join("|")) {
+    selEl._sig = want.join("|"); selEl.innerHTML = "";
+    want.forEach((f, i) => { const o = el("option", null, i === 0 ? f : base(f)); o.value = i === 0 ? "" : f; selEl.append(o); });
+  }
+  if (document.activeElement !== selEl) selEl.value = cur && want.includes(cur) ? cur : "";
+}
+function paintFiles(node) {
+  const g = node._gas, v = vcState(node), s = settings(node);
+  const shown = g.pending || s.audio_file;
+  g.mainFile.nm.textContent = (shown ? base(shown) : "click to pick input audio, or drop a file") + (g.pending ? "  (not loaded)" : "") + " ▾";
+  g.mainFile.nm.classList.toggle("dim", !shown); g.mainFile.nm.style.color = g.pending ? "#EF9F27" : "";
+  g.bLoadPick.style.display = g.pending ? "" : "none";
+  g.mainFile.du.textContent = g.pending ? fmtDur(DUR.get(g.pending)) : g.mainFile.du.textContent;
+  g.pickIn.set(g.files, s.audio_file);
+  g.tSel.set(g.files, v.target);
+  syncInputs(node);
+}
+async function reload(node, force) {
+  const g = node._gas, rel = baseRel(node);
+  if (!rel) { g.src = null; g.srcRel = null; g.buf = null; g.mainBuf = null; g.E = freshEdit(1); }
+  else if (force || rel !== g.srcRel) {
+    try {
+      g.src = await decodeRel(rel); g.srcRel = rel;
+      const es = editState(node);
+      if (es.base === rel && Array.isArray(es.segs) && es.segs.length && Math.abs((es.dur || 0) - g.src.duration) < 0.5) {
+        g.E = normalize({ segs: clone(es.segs), blocks: clone(es.blocks || []), tracks: clone(es.tracks || []), unlocks: clone(es.unlocks || []), xfDefault: es.xfDefault || 12 });
+        for (const b of g.E.blocks) if (!g.blockBufs.has(b.rel)) { try { g.blockBufs.set(b.rel, await decodeRel(b.rel)); } catch { g.say("A clip's file is missing: " + base(b.rel)); } }
+      } else { g.E = freshEdit(g.src.duration, es.xfDefault || 12); if (es.base && es.base !== rel) setEditState(node, {}); }
+      g.rerender(); g.dirty = false; g.retry = 0;
+    } catch (e) {
+      g.src = null; g.srcRel = null; g.buf = null; g.mainBuf = null; g.say(e.message);
+      if (/fetch|network/i.test(e.message || "") && (g.retry = (g.retry || 0) + 1) <= 3) setTimeout(() => { if (baseRel(node) === rel && !g.src) reload(node, true); }, 1500);   // the page was still starting up
+    }
+  }
+  if (!g.pending) g.mainFile.du.textContent = g.buf ? g.buf.duration.toFixed(1) + "s" + (g.src && g.buf !== g.src ? " · edited" : "") : "";
+  paintFiles(node); paint(node); g.loadTr?.();
+}
+function drawWave(c, buf, a, b, x0, x1, y, h, col) {
+  const d = buf.getChannelData(0), sr = buf.sampleRate;
+  c.fillStyle = col;
+  for (let x = x0; x < x1; x += 1) {
+    const ta = a + (x - x0) / (x1 - x0) * (b - a), tb = a + (x + 1 - x0) / (x1 - x0) * (b - a);
+    const s0 = Math.max(0, Math.floor(ta * sr)), s1 = Math.min(d.length, Math.floor(tb * sr)), st = Math.max(1, (s1 - s0) >> 6);
+    let m = 0;
+    for (let i = s0; i < s1; i += st) { const v = Math.abs(d[i]); if (v > m) m = v; }
+    const hh = Math.max(1.5, m * h);
+    c.fillRect(x, y + h / 2 - hh / 2, 1, hh);
+  }
+}
+// Whisper's phrase times run back to back (each phrase starts where the last one ended), so a pause before a phrase
+// would put its caption early. Each phrase is pulled in to where its sound really starts and stops.
+function caps(g) {
+  const ch = (g.tr?.chunks || []).filter((k) => k[0] != null);
+  if (!g.buf || !ch.length) return ch;
+  if (g.capsFor?.tr === g.tr && g.capsFor?.buf === g.buf) return g.capsFor.out;
+  const sr = g.buf.sampleRate, W = Math.round(sr * 0.02), n = Math.floor(g.buf.length / W), lv = new Float32Array(n);
+  for (let c = 0; c < g.buf.numberOfChannels; c++) { const d = g.buf.getChannelData(c); for (let i = 0; i < n; i++) { let m = 0; for (let j = i * W, e = j + W; j < e; j += 4) { const v = Math.abs(d[j]); if (v > m) m = v; } if (m > lv[i]) lv[i] = m; } }
+  let pk = 0; for (let i = 0; i < n; i++) if (lv[i] > pk) pk = lv[i];
+  const th = Math.max(0.01, pk * 0.08), loud = (i) => lv[i] > th && (lv[i + 1] > th || lv[i - 1] > th);      // two loud windows in a row, so a click doesn't count
+  const out = ch.map(([a, b, t]) => {
+    const i0 = Math.max(0, Math.floor(a / 0.02)), i1 = Math.min(n - 1, Math.ceil((b ?? a + 3) / 0.02) - 1);
+    let f = i0; while (f <= i1 && !loud(f)) f++;
+    if (f > i1) return [a, b, t];                           // nothing loud in there: leave Whisper's times alone
+    let l = i1; while (l > f && !loud(l)) l--;
+    return [Math.max(a, f * 0.02 - 0.04), Math.min(b ?? Infinity, (l + 1) * 0.02 + 0.04), t];
+  });
+  g.capsFor = { tr: g.tr, buf: g.buf, out };
+  return out;
+}
+function paint(node) {
+  const g = node._gas; if (!g) return;
+  const s = settings(node), dur = g.buf ? g.buf.duration : 0;
+  const lay = layoutClips(dur, s); g.clips = lay.clips; g.L = lay.L;
+  syncInputs(node);
+  if (!g.pending) g.mainFile.du.textContent = g.buf ? g.buf.duration.toFixed(1) + "s" + (g.src && g.buf !== g.src ? " · edited" : "") : "";
+  if (g.view === "edit") { drawEditor(node); return; }
+  fitCanvas(g.cv);
+  const cv = g.cv, c = cv.getContext("2d"), Wd = cv.width, H = cv.height, T = span(g), px = (t) => t / T * Wd;
+  c.clearRect(0, 0, Wd, H);
+  if (g.buf) {
+    c.fillStyle = "#151515"; c.fillRect(0, 2, Wd, 138); c.fillStyle = "#2a2a2a"; c.fillRect(0, 70, Wd, 1);
+    drawWave(c, g.buf, 0, dur, 0, px(dur), 4, 134, "#8a8a8a");
+    if (px(dur) < Wd) { c.fillStyle = "#333"; c.fillRect(px(dur), 4, Wd - px(dur), 134); }
+    if (g.tr?.chunks?.length) {                 // captions: each phrase sits where it is spoken (after Transcribe)
+      c.font = "17px sans-serif"; c.textBaseline = "alphabetic";
+      const ch = caps(g);
+      ch.forEach((k, i) => {
+        const x0 = px(k[0]), x1 = i + 1 < ch.length ? px(ch[i + 1][0]) : Math.max(px(k[1] ?? dur), x0 + 60), room = x1 - x0 - 8;
+        c.fillStyle = "#5DCAA5"; c.fillRect(x0, 118, 1.5, 20);
+        if (room < 14) return;
+        let t = k[2]; if (c.measureText(t).width > room) { while (t.length > 1 && c.measureText(t + "…").width > room) t = t.slice(0, -1); t += "…"; }
+        const w = c.measureText(t).width; c.fillStyle = "rgba(0,0,0,.6)"; c.fillRect(x0 + 2, 119, w + 6, 20); c.fillStyle = "#E1F5EE"; c.fillText(t, x0 + 5, 134);
+      });
+    }
+    c.fillStyle = "#D4537E";                    // unlocked stretches: a thin pink line under the waveform
+    for (const [a, b] of g.E.unlocks) c.fillRect(px(a), 141, Math.max(3, px(b) - px(a)), 4);
+    for (const [a, b] of g.E.unlocks) {              // and right on the waveform: a pink band with edges and an open-lock tag (this part gets re-made)
+      const x0 = px(a), w = Math.max(3, px(b) - px(a));
+      c.fillStyle = "rgba(212,83,126,.28)"; c.fillRect(x0, 4, w, 134);
+      c.fillStyle = "#D4537E"; c.fillRect(x0, 4, 2, 134); c.fillRect(x0 + w - 2, 4, 2, 134);
+      c.font = "bold 17px sans-serif"; c.textBaseline = "alphabetic";
+      const t = w > 150 ? "🔓 re-made" : w > 34 ? "🔓" : "";
+      if (t) { const tw = c.measureText(t).width; c.fillStyle = "rgba(0,0,0,.55)"; c.fillRect(x0 + 4, 7, tw + 8, 22); c.fillStyle = "#F4C0D1"; c.fillText(t, x0 + 8, 24); }
+    }
+  } else { c.fillStyle = "#777"; c.font = "22px sans-serif"; c.fillText("Load or record audio to see it here", 12, 38); }
+  g.clips.forEach((cl, i) => {
+    const y = 148 + (i % 2) * 44, x0 = px(cl.s) + 2, w = Math.max(6, px(cl.e) - px(cl.s) - 4), on = i === g.playing, cur = i === g.shot - 1;
+    c.fillStyle = on ? "#D4537E" : "rgba(0,0,0,0)"; c.strokeStyle = cur ? "#fff" : "#D4537E"; c.lineWidth = cur ? 4 : 2.5;
+    c.beginPath(); c.roundRect ? c.roundRect(x0, y, w, 36, 6) : c.rect(x0, y, w, 36); c.fill(); c.stroke();
+    c.fillStyle = on ? "#fff" : "#F4C0D1"; c.font = "22px sans-serif";
+    c.fillText(`${i + 1}${cl.pad > 0.01 ? " · pad" : ""}${cur ? " · shot" : ""}`, x0 + 8, y + 25);
+  });
+  c.fillStyle = "#fff"; c.fillRect(px(g.ph) - 1.5, 0, 3, 240);
+  c.fillStyle = "#888"; c.font = "18px sans-serif";
+  const stp = T > 120 ? 30 : T > 40 ? 10 : 5;
+  for (let t = 0; t <= T; t += stp) c.fillText(t + "s", Math.min(px(t) + 2, Wd - 40), 268);
+  if (g.tr?.chunks?.length && (g.playing >= 0 || g.mdrag)) { const k = caps(g).find((q) => g.ph >= q[0] && g.ph < (q[1] ?? q[0] + 3)); if (k) g.now.textContent = "“" + k[2] + "”"; }
+  if (g.trPn) [...g.trPn.querySelectorAll(".gas-trc")].forEach((r, i) => r.classList.toggle("on", i === g.shot - 1));
+  if (!g.clips.length) g.out.textContent = g.buf ? "" : "No audio yet.";
+  else if (g.shot > g.clips.length) g.out.textContent = `Shot ${g.shot} is past the last clip (${g.clips.length}). Run will stop with an error.`;
+  else {
+    const k = g.clips[g.shot - 1], un = g.E.unlocks.filter(([a, b]) => b > k.s && a < k.e).length;
+    g.out.textContent = `Shot ${g.shot}${g.shotHow} → clip ${g.shot} of ${g.clips.length} · ${k.s.toFixed(2)}–${k.e.toFixed(2)}s · ${g.L} frames` + (k.pad > 0.01 ? ` · ${k.pad.toFixed(2)}s silence` : "") + (un ? ` · ${un} unlocked` : "");
+  }
+  fitIfChanged(node);
+}
+function drawEditor(node) {
+  fitCanvas(node._gas.ec); fitCanvas(node._gas.eov);
+  const g = node._gas, E = g.E, ec = g.ec, c = ec.getContext("2d"), tot = totalLen(E), X = g.X;
+  const lanes = E.tracks.length + 1, Hh = RH + lanes * LH;         // one extra lane at the bottom holds "+ Add track"
+  ec.style.height = Hh / 2 + "px";                             // a fixed height, so widening the node never stretches the tracks
+  if (ec.height !== Hh) { ec.height = Hh; fit(node); }          // height:auto keeps the canvas in proportion, so nothing stretches
+  const Wd = ec.width;
+  c.clearRect(0, 0, Wd, Hh);
+  if (!g.buf) return;
+  const vis = (a, b) => b >= g.v0 && a <= g.v1, rr = (x, y, w, h, r) => { c.beginPath(); c.roundRect ? c.roundRect(x, y, w, h, r) : c.rect(x, y, w, h); };
+  c.save(); c.beginPath(); c.rect(HW, 0, Wd - HW, Hh); c.clip();
+  c.fillStyle = "#1a1a1a"; c.fillRect(HW, 0, Wd - HW, RH);
+  for (let i = 0; i < lanes; i++) { c.fillStyle = i === g.activeTr ? "#1d1218" : i % 2 ? "#151515" : "#111"; c.fillRect(HW, RH + i * LH, Wd - HW, LH - 1); }
+  // Main
+  const on0 = audible(E, 0);
+  if (g.mainBuf) drawWave(c, g.mainBuf, g.v0, g.v1, HW, Wd, RH + 26, LH - 34, on0 ? "#ED93B1" : "#5a3a46");
+  for (const j of joins(E)) {
+    if (!vis(j.t - 2, j.t + 2)) continue;
+    const x = X(j.t);
+    c.strokeStyle = "#D4537E"; c.lineWidth = 1.5; c.setLineDash([5, 4]); c.beginPath(); c.moveTo(x, RH + 22); c.lineTo(x, RH + LH - 4); c.stroke(); c.setLineDash([]);
+    if (j.xf) { const h = X(j.t + j.xf / FPS / 2) - x; c.fillStyle = "rgba(212,83,126,.55)"; c.beginPath(); c.moveTo(x - h, RH + 26); c.lineTo(x + h, RH + LH - 6); c.lineTo(x + h, RH + 26); c.lineTo(x - h, RH + LH - 6); c.closePath(); c.fill();
+      c.fillStyle = "#F4C0D1"; c.font = "16px sans-serif"; c.fillText(j.xf + "f", x + 12, RH + 18); }
+    c.fillStyle = j.xf ? "#D4537E" : "#2b2b2b"; c.strokeStyle = "#D4537E"; c.lineWidth = 2; c.beginPath(); c.moveTo(x, RH + 3); c.lineTo(x + 9, RH + 12); c.lineTo(x, RH + 21); c.lineTo(x - 9, RH + 12); c.closePath(); c.fill(); c.stroke();
+  }
+  // clips on the extra tracks
+  E.blocks.forEach((b, i) => {
+    if (!vis(b.pos, b.pos + b.len)) return;
+    const tr = b.tr || 1, top = RH + tr * LH + 3, h = LH - 7, x0 = X(b.pos), x1 = X(b.pos + b.len), selB = i === g.selBlock, on = audible(E, tr), vc = /\/converted\//.test(b.rel);
+    c.fillStyle = vc ? "#2d2550" : "#24424a"; c.strokeStyle = selB ? "#fff" : vc ? "#AFA9EC" : "#5DCAA5"; c.lineWidth = selB ? 3 : 1.5; c.globalAlpha = on ? 1 : 0.45;
+    rr(x0, top, x1 - x0, h, 5); c.fill(); c.stroke();
+    const bb = g.blockBufs.get(b.rel);
+    if (bb) { c.save(); c.beginPath(); c.rect(x0, top, x1 - x0, h); c.clip(); drawWave(c, bb, b.off, b.off + b.len, x0, x1, top + 16, h - 22, vc ? "#CECBF6" : "#9FE1CB"); c.restore(); }
+    c.strokeStyle = "#fff"; c.lineWidth = 1.5; c.beginPath();
+    c.moveTo(x0, top + h); c.lineTo(X(b.pos + (b.fin || 0)), top + 2); c.lineTo(X(b.pos + b.len - (b.fout || 0)), top + 2); c.lineTo(x1, top + h); c.stroke();
+    c.fillStyle = "#fff"; c.beginPath(); c.arc(X(b.pos + (b.fin || 0)), top + 4, 5, 0, 7); c.arc(X(b.pos + b.len - (b.fout || 0)), top + 4, 5, 0, 7); c.fill();
+    c.globalAlpha = 1;
+  });
+  { const top = RH + E.tracks.length * LH; c.fillStyle = "#555"; c.font = "18px sans-serif"; c.fillText("click to load audio onto a new track, or drop a file here", HW + 12, top + 50); }
+  if (g.recOn) { const top = RH + E.tracks.length * LH; c.fillStyle = "rgba(121,31,31,.35)"; c.fillRect(HW, top, Wd - HW, LH - 1); }
+  E.tracks.forEach((t, i) => { if (i > 0 && !E.blocks.some((b) => b.tr === i)) { c.fillStyle = "#6a6a6a"; c.font = "18px sans-serif"; c.fillText("empty: click to load audio, or drop a file here", HW + 12, RH + i * LH + 50); } });
+  // unlocked stretches, selection, ruler, playhead: across every track
+  for (const [a, b] of E.unlocks) if (vis(a, b)) { c.fillStyle = "rgba(212,83,126,.25)"; c.fillRect(X(a), RH, X(b) - X(a), Hh - RH); c.fillStyle = "#D4537E"; c.fillRect(X(a), RH, 1.5, Hh - RH); c.fillRect(X(b) - 1.5, RH, 1.5, Hh - RH);
+    c.fillStyle = "#F4C0D1"; c.font = "16px sans-serif"; c.fillText("unlocked", X(a) + 5, Hh - 6); }
+  if (g.sel) { c.fillStyle = "rgba(133,183,235,.22)"; c.fillRect(X(g.sel[0]), 0, X(g.sel[1]) - X(g.sel[0]), Hh); c.fillStyle = "#85B7EB"; c.fillRect(X(g.sel[0]) - 1, 0, 2, Hh); c.fillRect(X(g.sel[1]) - 1, 0, 2, Hh); }
+  c.fillStyle = "#888"; c.font = "17px sans-serif";
+  const sp = g.v1 - g.v0, stp = sp > 120 ? 30 : sp > 40 ? 10 : sp > 15 ? 5 : sp > 6 ? 2 : sp > 2.5 ? 0.5 : 0.1;
+  for (let t = Math.ceil(g.v0 / stp) * stp; t <= g.v1; t += stp) { const x = X(t); c.fillRect(x, RH - 8, 1, 8); c.fillText((stp < 1 ? t.toFixed(1) : Math.round(t)) + "s", x + 4, 18); }
+  const px = X(g.ph); c.fillStyle = "#fff"; c.fillRect(px - 1.5, 0, 3, Hh); c.beginPath(); c.moveTo(px - 9, 0); c.lineTo(px + 9, 0); c.lineTo(px, 14); c.closePath(); c.fill();
+  c.restore();
+  // track headers
+  c.fillStyle = "#1c1c1c"; c.fillRect(0, 0, HW, Hh); c.fillStyle = "#333"; c.fillRect(HW - 1, 0, 1, Hh);
+  E.tracks.forEach((t, i) => {
+    const top = RH + i * LH, on = audible(E, i);
+    if (i === g.activeTr) { c.fillStyle = "#4b1528"; c.fillRect(0, top, HW - 1, LH - 1); c.fillStyle = "#D4537E"; c.fillRect(0, top, 4, LH - 1); }
+    c.fillStyle = "#333"; c.fillRect(0, top + LH - 1, HW, 1);
+    c.fillStyle = on ? "#ddd" : "#777"; c.font = "18px sans-serif"; c.fillText(String(t.name || "Track").slice(0, 11), 8, top + 26);
+    const box = (x, lab, lit, col) => { c.fillStyle = lit ? col : "#2a2a2a"; c.strokeStyle = lit ? "#fff" : "#555"; c.lineWidth = 1.5; rr(x, top + 46, 34, 28, 4); c.fill(); c.stroke(); c.fillStyle = lit ? "#fff" : "#aaa"; c.font = "17px sans-serif"; c.fillText(lab, x + 10, top + 66); };
+    box(9, "M", !!t.mute, "#854F0B"); box(51, "S", !!t.solo, "#0F6E56");
+    if (i > 0) { c.fillStyle = "#999"; c.font = "20px sans-serif"; c.fillText("×", HW - 24, top + 26); }
+  });
+  { const top = RH + E.tracks.length * LH;                     // the "+ Add track" button
+    c.fillStyle = "#333"; c.fillRect(0, top + LH - 1, HW, 1);
+    c.fillStyle = "#24424a"; c.strokeStyle = "#5DCAA5"; c.lineWidth = 1.5; rr(8, top + 8, HW - 16, 32, 5); c.fill(); c.stroke();
+    c.fillStyle = "#E1F5EE"; c.font = "16px sans-serif"; c.fillText("+ Add track", 14, top + 30);
+    c.fillStyle = g.recOn ? "#791F1F" : "#2a2a2a"; c.strokeStyle = g.recOn ? "#fff" : "#a33"; rr(8, top + 46, HW - 16, 32, 5); c.fill(); c.stroke();
+    c.fillStyle = g.recOn ? "#fff" : "#F09595"; c.fillText(g.recOn ? "■ Stop" : "● Record", 14, top + 68); }
+  const o = g.eov.getContext("2d"), ow = g.eov.width;
+  o.clearRect(0, 0, ow, 32); drawWave(o, g.buf, 0, tot, 0, ow, 2, 28, "#777");
+  o.fillStyle = "#D4537E"; for (const [a, b] of E.unlocks) o.fillRect(a / tot * ow, 28, Math.max(2, (b - a) / tot * ow), 4);
+  o.strokeStyle = "#D4537E"; o.lineWidth = 3; o.strokeRect(g.v0 / tot * ow + 1.5, 1.5, Math.max(4, (g.v1 - g.v0) / tot * ow - 3), 29);
+  o.fillStyle = "#fff"; o.fillRect(g.ph / tot * ow - 1, 0, 2, 32);
+  g.eInfo.textContent = (g.sel ? `selection ${g.sel[0].toFixed(2)}–${g.sel[1].toFixed(2)}s · ` : `playhead ${g.ph.toFixed(2)}s · `) + `${tot.toFixed(2)}s` + (g.src && Math.abs(tot - g.src.duration) > 0.01 ? ` (was ${g.src.duration.toFixed(2)}s)` : "");
+  const lock = g.sel && E.unlocks.some(([x, y]) => x <= g.sel[0] + 1e-6 && y >= g.sel[1] - 1e-6);
+  g.eUnlock.textContent = lock ? "🔒 Lock" : "🔓 Unlock"; g.eSnap.classList.toggle("on", SNAP);
+  const sb = g.selBlock >= 0 ? E.blocks[g.selBlock] : null;
+  g.sWhat.textContent = sb ? `${E.tracks[sb.tr || 1]?.name || "clip"} (selected clip)` : g.sel ? `Main ${g.sel[0].toFixed(2)}–${g.sel[1].toFixed(2)}s` : "Main (whole track)";
+  g.pNew.classList.toggle("on", g.vcPut === "new"); g.pRep.classList.toggle("on", g.vcPut === "replace");
+}
+
+// ------------------------------------------------------------------ playback
+function stop(node) {
+  const g = node._gas;
+  cancelAnimationFrame(g.raf);
+  if (g.node_src) { try { g.node_src.stop(); } catch { } g.node_src = null; }
+  g.playing = -1; g.now.textContent = ""; paint(node);
+}
+function play(node, a, b, fixed) {
+  const g = node._gas; stop(node);
+  if (!g.buf) return;
+  if (ctx().state === "suspended") ctx().resume();
+  const dur = g.buf.duration, t0 = ctx().currentTime, ed = g.view === "edit";
+  if (a < dur) { const s = ctx().createBufferSource(); s.buffer = g.buf; s.connect(ctx().destination); s.start(0, a, Math.min(b, dur) - a); g.node_src = s; }
+  const step = () => {
+    const t = Math.min(b, a + (ctx().currentTime - t0));
+    g.ph = t;
+    let act = fixed; if (act === undefined) { act = 0; g.clips.forEach((c, i) => { if (t >= c.s && t < c.e) act = i; }); }
+    g.playing = act;
+    if (ed && (t > g.v1 || t < g.v0)) { const w = g.v1 - g.v0; g.v0 = Math.max(0, Math.min(Math.max(0, dur - w), t - w * 0.1)); g.v1 = g.v0 + w; }
+    g.now.textContent = ed ? "" : (t > dur ? "padding · " : "playing · ") + `clip ${act + 1}`;
+    paint(node);
+    if (t < b) g.raf = requestAnimationFrame(step);
+    else { g.playing = -1; g.node_src = null; g.now.textContent = ed ? "" : "done"; paint(node); }
+  };
+  g.raf = requestAnimationFrame(step);
+}
+
+// ------------------------------------------------------------------ register
+app.registerExtension({
+  name: "geiru.audio_splitter",
+  async beforeRegisterNodeDef(nodeType, nodeData) {
+    if (nodeData.name !== NODE) return;
+    const onCreated = nodeType.prototype.onNodeCreated;
+    nodeType.prototype.onNodeCreated = function () {
+      const r = onCreated?.apply(this, arguments);
+      this.color = TITLE_PINK; this.bgcolor = BODY_PINK;
+      for (const n of HIDDEN) hideWidget(W(this, n));
+      const inp = this.inputs?.find((i) => i.name === "shot_number"); if (inp) inp.label = "shot_number (optional)"; const li = this.inputs?.find((i) => i.name === "latent"); if (li) li.label = "latent (optional)";
+      build(this); this._gas.syncBypass();
+      setView(this, "main");
+      this.setSize?.([MIN_W, 420]);
+      reload(this);
+      return r;
+    };
+    const onConfigure = nodeType.prototype.onConfigure;
+    nodeType.prototype.onConfigure = function () {
+      const r = onConfigure?.apply(this, arguments);
+      for (const n of HIDDEN) hideWidget(W(this, n));
+      const inp = this.inputs?.find((i) => i.name === "shot_number"); if (inp) inp.label = "shot_number (optional)"; const li = this.inputs?.find((i) => i.name === "latent"); if (li) li.label = "latent (optional)";
+      const nc = W(this, "number_of_clips"); if (nc) nc.value = 0;      // no clips box any more: always as many as the file fills
+      this._gas?.syncBypass();
+      if (this._gas) { if (vcState(this).use !== "original") setVc(this, { use: "original" }); setView(this, "main"); reload(this, true); }
+      return r;
+    };
+    const onResize = nodeType.prototype.onResize;
+    nodeType.prototype.onResize = function (size) {          // dragging the corner can't squeeze the buttons out of the node
+      if (size && this._gas) { size[0] = Math.max(size[0], minW(this)); requestAnimationFrame(() => paint(this)); }
+      return onResize?.apply(this, arguments);
+    };
+    const onExecuted = nodeType.prototype.onExecuted;
+    nodeType.prototype.onExecuted = function (message) {
+      const r = onExecuted?.apply(this, arguments);
+      const s = message?.geiru_shot?.[0];
+      if (s && this._gas) { this._gas.shot = +s; if (this._gas.view !== "edit") paint(this); }
+      return r;
+    };
+  },
+});
+
+// follow the shot: a wired number first, else the Geiru Shot Counter in the workflow
+setInterval(async () => {
+  for (const n of app.graph?._nodes || []) {
+    if (n.type !== NODE || !n._gas) continue;
+    const g = n._gas;
+    let s = linkedShot(n), how = "";
+    if (s == null) { const inp = n.inputs?.find((i) => i.name === "shot_number"); if (!inp || inp.link == null) { s = await counterShot(); how = s != null ? " (Shot Counter)" : " (no counter)"; } }
+    if (s == null) s = how ? 1 : g.shot;
+    if ((s !== g.shot || how !== g.shotHow) && g.playing < 0) { g.shot = s; g.shotHow = how; if (g.view !== "edit") paint(n); }
+  }
+}, 1500);
